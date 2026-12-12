@@ -34,6 +34,8 @@ REGION_NAME = re.compile(r'^[a-z]{2}(-[a-z]+)+-[0-9]$')
 ASSUME_ROLE_SECONDS = 900   # the shortest IAM allows: the role is only used to start an execution
 CREDENTIALS_MARGIN_SECONDS = 60
 
+GITHUB_SOURCE = 'https://github.com/PuffyBot/serverless-django'
+
 
 def _https_url(value, name):
     """A cleaned https:// URL, or a 400. Only https is accepted, so a stored URL can never be a javascript:
@@ -293,7 +295,7 @@ def create_sub_app(req, sub_id):
         'subscriptionId': sub_id,
         'appId': app.id,
         's3Bucket': s3_bucket,
-        'githubSource': 'https://github.com/jianghengle/serverless-django.git'
+        'githubSource': GITHUB_SOURCE,
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
@@ -329,7 +331,7 @@ def delete_sub_app(req, sub_id, app_id):
         'subscriptionId': sub_id,
         'appId': app.id,
         's3Bucket': s3_bucket,
-        'githubSource': 'https://github.com/jianghengle/serverless-django.git'
+        'githubSource': GITHUB_SOURCE,
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
@@ -381,7 +383,7 @@ def stop_sub_app_dev_box(req, sub_id, app_id):
         'subscriptionId': sub_id,
         'appId': app.id,
         's3Bucket': s3_bucket,
-        'githubSource': 'https://github.com/jianghengle/serverless-django.git'
+        'githubSource': GITHUB_SOURCE,
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
@@ -414,7 +416,7 @@ def start_sub_app_dev_box(req, sub_id, app_id):
         'subscriptionId': sub_id,
         'appId': app.id,
         's3Bucket': s3_bucket,
-        'githubSource': 'https://github.com/jianghengle/serverless-django.git'
+        'githubSource': GITHUB_SOURCE,
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:

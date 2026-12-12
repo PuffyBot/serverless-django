@@ -21,7 +21,7 @@
               <div class="message-body">
                 <strong>No <em>dev-box-launcher</em> stack in the same region of your AWS account</strong> <br>
                 <span>Check out and deploy
-                  <a href="https://github.com/jianghengle/serverless-django/tree/main/dev-box-launcher" target="_blank">
+                  <a href="https://github.com/PuffyBot/serverless-django/tree/main/dev-box-launcher" target="_blank">
                     <em>dev-box-launcher</em>
                   </a>
                   <span> stack before you can launch your dev box.</span>
@@ -33,7 +33,7 @@
               <div class="message-body">
                 <strong>Your Git repo has NOT been push to<em>S3 remote</em> yet</strong> <br>
                 <span>Please run your git-push-s3.py like this
-                  <a href="https://github.com/jianghengle/serverless-django/blob/main/sam-example/git-push-s3.py" target="_blank">
+                  <a href="https://github.com/PuffyBot/serverless-django/blob/main/sam-example/git-push-s3.py" target="_blank">
                     <em>one</em>
                   </a>
                   <span> in your repo to push it to S3 before you can launch your dev box.</span>

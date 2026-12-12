@@ -12,7 +12,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_DIR="$SCRIPT_DIR/frontend"
 STACK_NAME="${STACK_NAME:-studio-portal}"
-REGION="${AWS_REGION:-us-east-1}"
+REGION="${AWS_REGION:-us-west-1}"
 PROFILE="${1:-${AWS_PROFILE:-}}"
 
 aws_args=(--region "$REGION")

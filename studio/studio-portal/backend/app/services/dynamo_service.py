@@ -5,7 +5,7 @@ from botocore.exceptions import ClientError
 
 context_cache = {}
 
-def get_resource(role=None, region='us-east-1'):
+def get_resource(role=None, region='us-west-1'):
     cache_key = str(role) + '__' +region
     if cache_key in context_cache:
         return context_cache[cache_key]
@@ -30,7 +30,7 @@ def get_resource(role=None, region='us-east-1'):
     return resource
 
 
-def create_table(table_name, attribute_definitions, key_schema, global_secondary_indexes=[], role=None, region='us-east-1'):
+def create_table(table_name, attribute_definitions, key_schema, global_secondary_indexes=[], role=None, region='us-west-1'):
     resource = get_resource(role, region)
     if len(global_secondary_indexes):
         table = resource.create_table(
@@ -50,7 +50,7 @@ def create_table(table_name, attribute_definitions, key_schema, global_secondary
     return table
 
 
-def get_table(table_name, role=None, region='us-east-1'):
+def get_table(table_name, role=None, region='us-west-1'):
     cache_key = str(role) + '__' + region + '__' + table_name
     if cache_key in context_cache:
         return context_cache[cache_key]
@@ -166,7 +166,7 @@ def scan(table, limit=None, start_key=None):
         'lastKey': resp.get('LastEvaluatedKey'),
     }
 
-def batch_get_items(table_name, keys, role=None, region='us-east-1'):
+def batch_get_items(table_name, keys, role=None, region='us-west-1'):
     """Fetch many items by primary key and return them as a list.
 
     keys is a list of key dicts, e.g. [{'id': 'a'}, {'id': 'b'}]. Duplicate keys

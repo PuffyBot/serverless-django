@@ -40,7 +40,7 @@ sam --version
 For now, installing means cloning the repository:
 
 ```bash
-git clone https://github.com/jianghengle/serverless-django.git
+git clone https://github.com/PuffyBot/serverless-django.git
 cd serverless-django
 ```
 

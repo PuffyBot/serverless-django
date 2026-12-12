@@ -29,7 +29,7 @@ from botocore.exceptions import ClientError
 # Resolves because this script lives in backend/, next to the app package.
 from app.models.user_model import UserModel
 
-DEFAULT_REGION = 'us-east-1'
+DEFAULT_REGION = 'us-west-1'
 MIN_PASSWORD_LENGTH = 8
 
 

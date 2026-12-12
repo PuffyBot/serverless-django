@@ -12,7 +12,7 @@ title: Serverless Django
     </p>
     <div class="hero__buttons">
       <a class="btn btn--primary" href="get-started/quickstart/">Get Started</a>
-      <a class="btn btn--secondary" href="https://github.com/jianghengle/serverless-django">View on GitHub</a>
+      <a class="btn btn--secondary" href="https://github.com/PuffyBot/serverless-django">View on GitHub</a>
     </div>
     <div class="terminal">
       <div class="terminal__header">
@@ -130,7 +130,7 @@ title: Serverless Django
     <h2>Open source</h2>
     <p>Serverless Django is on GitHub. Take a look, try it, and tell us how it goes.</p>
     <div class="home-footer__links">
-      <a href="https://github.com/jianghengle/serverless-django">GitHub</a>
+      <a href="https://github.com/PuffyBot/serverless-django">GitHub</a>
       <a href="get-started/quickstart/">Quickstart</a>
       <a href="get-started/trouble-shooting/">Trouble shooting</a>
     </div>
