@@ -1,0 +1,60 @@
+site_name: Serverless Django
+theme:
+  name: material
+  custom_dir: overrides
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font:
+    text: Inter
+    code: JetBrains Mono
+  features:
+    - content.code.copy
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.top
+    - navigation.path
+    - search.highlight
+    - search.suggest
+    - toc.follow
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Install: get-started/install.md
+      - Quickstart: get-started/quickstart.md
+      - Run locally: get-started/local-run.md
+      - Dev box: get-started/dev-box.md
+      - Trouble shooting: get-started/trouble-shooting.md
+  - Guides:
+      - Serverless architecture: guides/serverless-architecture.md
+      - Router and controller: guides/router-controller.md
+      - Data model: guides/data-model.md
+      - Admin page: guides/admin-page.md
+      - API invoker: guides/api-invoker.md
+      - Admin AI agent: guides/admin-ai-agent.md
+      - Dev box AI agent: guides/dev-box-ai-agent.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+extra_css:
+  - https://fonts.googleapis.com/css2?family=Nunito:wght@800&display=swap
+  - stylesheets/extra.css

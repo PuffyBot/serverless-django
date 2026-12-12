@@ -1,0 +1,835 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  app-launcher
+
+  A state machine that launches a dev box for a studio app, creates or deletes the app on it, and tears it down.
+
+Globals:
+  Function:
+    Timeout: 30
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    Description: EC2 instance type of a dev box (the AMI is arm64, so a Graviton type)
+  VolumeSizeGb:
+    Type: Number
+    Default: 30
+  ModelId:
+    Type: String
+    Default: us.anthropic.claude-sonnet-4-6
+    Description: Bedrock model the dev box's coding agent uses
+  # Who may start the state machine: the Lambda role of the studio portal, in this account or another one. The role
+  # is trusted by account and then narrowed to the role name, so it need not exist yet when this stack is deployed
+  # (and survives being deleted and made again).
+  StudioAccountId:
+    Type: String
+    Default: '669591254644'
+    AllowedPattern: '^[0-9]{12}$'
+  StudioRoleNamePattern:
+    Type: String
+    Default: studio-portal-MyAppFunctionRole-*
+    AllowedPattern: '^[A-Za-z0-9+=,.@_*?-]{1,64}$'
+    Description: Name (a pattern) of the studio portal's Lambda role in StudioAccountId
+
+Resources:
+
+  # The studio portal assumes this role to start the state machine here. IAM roles are global to an account, so the
+  # name has the region in it: the stack can be deployed in several regions of one account. The studio builds the
+  # ARN from the account and region it wants to launch in. Note that the caller also needs sts:AssumeRole on it in
+  # its own policy (the trust below is only one side).
+  DevBoxTriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub app-launcher-trigger-${AWS::Region}
+      Description: Lets the studio portal start the app-launcher state machine
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Action: sts:AssumeRole
+          Principal:
+            AWS: !Sub arn:${AWS::Partition}:iam::${StudioAccountId}:root
+          Condition:
+            ArnLike:
+              aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${StudioAccountId}:role/${StudioRoleNamePattern}
+      Policies:
+      - PolicyName: StartDevBoxStateMachine
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: states:StartExecution
+            Resource: !Ref DevBoxStateMachine
+
+  # One state machine for four actions (see DevBoxStateMachine). The code is in src/handler.py.
+
+  # The functions that only call HTTPS endpoints (the dev box and the studio API) share this role: it has no AWS
+  # permissions beyond logging.
+  DevBoxHttpsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  DevBoxEc2CreationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: DevBoxEc2CreationPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+              - ec2:DescribeVpcs
+              - ec2:DescribeSubnets
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeImages
+              - ec2:DescribeInstances
+            Resource: "*"
+          - Effect: Allow
+            Action:
+              - ec2:CreateSecurityGroup
+              - ec2:AuthorizeSecurityGroupIngress
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*
+          - Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*
+              # Any AMI: the image id is chosen per execution.
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
+          # tags may only be applied as part of creating the resource
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+            Condition:
+              StringEquals:
+                ec2:CreateAction: [RunInstances, CreateSecurityGroup]
+          # Each box gets a role, an instance profile and two permissions boundaries, all named after the app's id.
+          # The function can only make a box role that carries a dev-box-boundary-* policy, so a box can never be
+          # given more than its boundary allows.
+          - Sid: BoxRoles
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:PutRolePolicy
+              - iam:PutRolePermissionsBoundary
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              ArnLike:
+                iam:PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-boundary-*
+          - Sid: BoxRoleSsmPolicy
+            Effect: Allow
+            Action: iam:AttachRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              ArnLike:
+                iam:PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-boundary-*
+              StringEquals:
+                iam:PolicyARN: !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+          - Sid: BoxRoleLookup   # a retry finds the role a failed attempt already made
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:TagRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Sid: BoxInstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:CreateInstanceProfile
+              - iam:TagInstanceProfile
+              - iam:AddRoleToInstanceProfile
+              - iam:GetInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
+          # The boundaries: dev-box-boundary-<appId> caps the box's own role, dev-box-lambda-boundary-<appId> caps
+          # the roles of the app the box deploys.
+          - Sid: Boundaries
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:TagPolicy
+              - iam:GetPolicy
+              - iam:ListPolicyVersions
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicyVersion
+            Resource:
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-boundary-*
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-lambda-boundary-*
+          - Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              StringEquals:
+                iam:PassedToService: ec2.amazonaws.com
+
+  DevBoxEc2CreationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_ec2_creation
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 180   # waiting for a new IAM role to become usable by EC2 can take up to a minute
+      Role: !GetAtt DevBoxEc2CreationFunctionRole.Arn
+      Environment:
+        Variables:
+          INSTANCE_TYPE: !Ref InstanceType
+          VOLUME_SIZE_GB: !Ref VolumeSizeGb
+          MODEL_ID: !Ref ModelId
+
+  # Is the box serving? Then marks the dev box 'Setting up' in the studio.
+  DevBoxEc2CheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_check_ec2
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 30
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # Existing app: clone it onto the box, start its services, mark the dev box Ready.
+  DevBoxSetupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_dev_box_setup
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 900   # the box's setup call can clone the repo, then the function waits for the services
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # New app: marks the app Initializing, then starts the box's init-app (which carries on by itself).
+  DevBoxInitAppFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_init_app
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 30
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # Has the app finished (Ready or Failed)?
+  DevBoxCheckAppFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_check_app
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 60   # the studio's get-sub-app can take 30 seconds, because it asks the dev box for its status
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # Deleting an app: marks it Deleting and, if it has a dev box, tells the box to delete the app.
+  DevBoxDeleteAppFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_delete_app
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 90   # update-sub-app, then get-sub-app (up to 45 seconds), then the box
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # Removes a dev box and everything made for it. Only things tagged DevBoxApp (and named dev-box-*) are reachable.
+  DevBoxTearDownFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: DevBoxTearDownPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ec2:DescribeSecurityGroups
+            Resource: "*"
+          - Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+            Condition:
+              'Null':
+                ec2:ResourceTag/DevBoxApp: 'false'
+          - Effect: Allow
+            Action: ec2:DeleteSecurityGroup
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+            Condition:
+              'Null':
+                ec2:ResourceTag/DevBoxApp: 'false'
+          - Sid: BoxRoles
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:ListRolePolicies
+              - iam:DeleteRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:DetachRolePolicy
+              - iam:DeleteRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Sid: BoxInstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:GetInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+              - iam:DeleteInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
+          - Sid: Boundaries
+            Effect: Allow
+            Action:
+              - iam:ListPolicyVersions
+              - iam:DeletePolicyVersion
+              - iam:DeletePolicy
+            Resource:
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-boundary-*
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/dev-box-lambda-boundary-*
+
+  DevBoxTearDownFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handle_dev_box_tear_down
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 900   # waiting for the instance to finish terminating takes a few minutes, then the group is retried
+      Role: !GetAtt DevBoxTearDownFunctionRole.Arn
+
+  DevBoxStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [states.amazonaws.com]
+      Policies:
+      - PolicyName: InvokeDevBoxFunctions
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+              - !GetAtt DevBoxEc2CreationFunction.Arn
+              - !GetAtt DevBoxEc2CheckFunction.Arn
+              - !GetAtt DevBoxSetupFunction.Arn
+              - !GetAtt DevBoxInitAppFunction.Arn
+              - !GetAtt DevBoxCheckAppFunction.Arn
+              - !GetAtt DevBoxDeleteAppFunction.Arn
+              - !GetAtt DevBoxTearDownFunction.Arn
+
+  # One state machine, four actions. Input: {action, name, amiId, token, repo, prodApiServer, email, subscriptionId,
+  #   appId, s3Bucket, githubSource}. `action` is one of:
+  #   launchDevBox:   create the box, wait for it to serve, set it up for the existing app.
+  #   initApp:        create the box, wait for it to serve, start init-app, wait until the app is Ready or Failed.
+  #   tearDownDevBox: tear the box down. Needs only {action, token, prodApiServer, subscriptionId, appId}.
+  #   deleteApp:      if the app has a dev box, delete the app on it; else create one and set it up first. Wait until
+  #                   the app is Deleted (or Failed), then tear the box down. Does not need email or githubSource,
+  #                   but the keys must be present (null is fine) because the box is created with them.
+  # For launchDevBox, initApp and deleteApp all eleven keys must be present; email and githubSource may be null
+  # unless the action is initApp. The token travels through the execution history, so limit who may read
+  # executions of this machine. So does the output of CreateEc2, which includes the generated admin password
+  # (initPassword) when the action is initApp.
+  # Output: {status, url, instanceId} (launchDevBox, initApp), {status: Terminated, instanceIds} (tearDownDevBox)
+  #   or {status: Deleted, instanceIds} (deleteApp).
+  DevBoxStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      Name: app-launcher   # fixed: studio-portal builds this state machine's ARN from the name (its DevBoxStateMachineName parameter)
+      Role: !GetAtt DevBoxStateMachineRole.Arn
+      DefinitionSubstitutions:
+        Ec2CreationFunctionArn: !GetAtt DevBoxEc2CreationFunction.Arn
+        Ec2CheckFunctionArn: !GetAtt DevBoxEc2CheckFunction.Arn
+        SetupFunctionArn: !GetAtt DevBoxSetupFunction.Arn
+        InitAppFunctionArn: !GetAtt DevBoxInitAppFunction.Arn
+        CheckAppFunctionArn: !GetAtt DevBoxCheckAppFunction.Arn
+        DeleteAppFunctionArn: !GetAtt DevBoxDeleteAppFunction.Arn
+        TearDownFunctionArn: !GetAtt DevBoxTearDownFunction.Arn
+      Definition:
+        Comment: Launch a studio dev box, create an app on it, tear it down, or delete an app
+        TimeoutSeconds: 7200   # a box that never comes up, or an app that never finishes, must not poll forever
+        StartAt: ChooseAction
+        States:
+          ChooseAction:
+            Type: Choice
+            Choices:
+              - Variable: $.action
+                StringEquals: launchDevBox
+                Next: CreateEc2
+              - Variable: $.action
+                StringEquals: initApp
+                Next: CreateEc2
+              - Variable: $.action
+                StringEquals: deleteApp
+                Next: DeleteApp
+              - Variable: $.action
+                StringEquals: tearDownDevBox
+                Next: TearDown
+            Default: UnknownAction
+
+          UnknownAction:
+            Type: Fail
+            Error: UnknownAction
+            Cause: action must be launchDevBox, initApp, tearDownDevBox or deleteApp.
+
+          # ---- create the box and wait until it serves (launchDevBox, initApp, and deleteApp without a box) ----
+          CreateEc2:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${Ec2CreationFunctionArn}
+              Payload:
+                name.$: $.name
+                amiId.$: $.amiId
+                action.$: $.action
+                repo.$: $.repo
+                prodApiServer.$: $.prodApiServer
+                email.$: $.email
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+                s3Bucket.$: $.s3Bucket
+                githubSource.$: $.githubSource
+            ResultSelector:
+              instanceId.$: $.Payload.instanceId
+              hostname.$: $.Payload.hostname
+              roleArn.$: $.Payload.roleArn
+            ResultPath: $.ec2
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: WaitForBoot
+
+          # Boot, get a certificate, start the dev-box server
+          WaitForBoot:
+            Type: Wait
+            Seconds: 60
+            Next: CheckEc2
+
+          CheckEc2:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${Ec2CheckFunctionArn}
+              Payload:
+                hostname.$: $.ec2.hostname
+                token.$: $.token
+                repo.$: $.repo
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+                instanceId.$: $.ec2.instanceId
+            ResultSelector:
+              ready.$: $.Payload
+            ResultPath: $.check
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: IsBoxUp
+
+          IsBoxUp:
+            Type: Choice
+            Choices:
+              - Variable: $.check.ready
+                BooleanEquals: true
+                Next: IsInitApp
+            Default: WaitToRecheckBox
+
+          WaitToRecheckBox:
+            Type: Wait
+            Seconds: 20
+            Next: CheckEc2
+
+          IsInitApp:
+            Type: Choice
+            Choices:
+              - Variable: $.action
+                StringEquals: initApp
+                Next: InitApp
+            Default: SetupBox
+
+          # ---- initApp: a new app ----
+          # Only for errors that mean the function did not run. An init-app that was started is not started again.
+          InitApp:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${InitAppFunctionArn}
+              Payload:
+                hostname.$: $.ec2.hostname
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+            ResultSelector:
+              status.$: $.Payload.status
+            ResultPath: $.init
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: WaitForApp
+
+          WaitForApp:
+            Type: Wait
+            Seconds: 30
+            Next: CheckApp
+
+          CheckApp:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${CheckAppFunctionArn}
+              Payload:
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+            ResultSelector:
+              done.$: $.Payload.done
+              status.$: $.Payload.status
+              url.$: $.Payload.url
+            ResultPath: $.app
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: IsAppDone
+
+          IsAppDone:
+            Type: Choice
+            Choices:
+              - Variable: $.app.done
+                BooleanEquals: true
+                Next: DidAppFail
+            Default: WaitForApp
+
+          DidAppFail:
+            Type: Choice
+            Choices:
+              - Variable: $.app.status
+                StringEquals: Failed
+                Next: AppInitFailed
+            Default: InitDone
+
+          # Final output without the token
+          InitDone:
+            Type: Pass
+            Parameters:
+              status.$: $.app.status
+              url.$: $.app.url
+              instanceId.$: $.ec2.instanceId
+            End: true
+
+          AppInitFailed:
+            Type: Fail
+            Error: AppInitFailed
+            Cause: The app could not be created; the dev box server has set its status to Failed.
+
+          # ---- launchDevBox, and deleteApp's box: set the box up for the existing app ----
+          SetupBox:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SetupFunctionArn}
+              Payload:
+                hostname.$: $.ec2.hostname
+                token.$: $.token
+                repo.$: $.repo
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+                s3Bucket.$: $.s3Bucket
+            ResultSelector:
+              status.$: $.Payload.status
+              url.$: $.Payload.url
+            ResultPath: $.setup
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: AfterSetup
+
+          AfterSetup:
+            Type: Choice
+            Choices:
+              - Variable: $.action
+                StringEquals: deleteApp
+                Next: DeleteAppOnNewBox
+            Default: SetupDone
+
+          # Final output without the token
+          SetupDone:
+            Type: Pass
+            Parameters:
+              status.$: $.setup.status
+              url.$: $.setup.url
+              instanceId.$: $.ec2.instanceId
+            End: true
+
+          # ---- deleteApp ----
+          # Marks the app Deleting; if it has a dev box, the box starts deleting it. Without one, make a box first.
+          DeleteApp:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${DeleteAppFunctionArn}
+              Payload:
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+                repo.$: $.repo
+                s3Bucket.$: $.s3Bucket
+            ResultSelector:
+              hasDevBox.$: $.Payload.hasDevBox
+              hostname.$: $.Payload.hostname
+            ResultPath: $.delete
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: HasDevBox
+
+          HasDevBox:
+            Type: Choice
+            Choices:
+              - Variable: $.delete.hasDevBox
+                BooleanEquals: true
+                Next: WaitForDelete
+            Default: CreateEc2
+
+          # The box exists now. If the studio still shows none, stop: do not make another.
+          DeleteAppOnNewBox:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${DeleteAppFunctionArn}
+              Payload:
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+                repo.$: $.repo
+                s3Bucket.$: $.s3Bucket
+            ResultSelector:
+              hasDevBox.$: $.Payload.hasDevBox
+              hostname.$: $.Payload.hostname
+            ResultPath: $.delete
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: HasDevBoxNow
+
+          HasDevBoxNow:
+            Type: Choice
+            Choices:
+              - Variable: $.delete.hasDevBox
+                BooleanEquals: true
+                Next: WaitForDelete
+            Default: StepFailed
+
+          WaitForDelete:
+            Type: Wait
+            Seconds: 30
+            Next: CheckDeleted
+
+          CheckDeleted:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${CheckAppFunctionArn}
+              Payload:
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                doneStatuses:
+                  - Deleted
+                  - Failed
+            ResultSelector:
+              done.$: $.Payload.done
+              status.$: $.Payload.status
+            ResultPath: $.app
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: IsDeleteDone
+
+          IsDeleteDone:
+            Type: Choice
+            Choices:
+              - Variable: $.app.done
+                BooleanEquals: true
+                Next: DidDeleteFail
+            Default: WaitForDelete
+
+          # A failed deletion keeps its box, so the cause can be looked at and the deletion tried again.
+          DidDeleteFail:
+            Type: Choice
+            Choices:
+              - Variable: $.app.status
+                StringEquals: Failed
+                Next: AppDeleteFailed
+            Default: TearDown
+
+          AppDeleteFailed:
+            Type: Fail
+            Error: AppDeleteFailed
+            Cause: The app could not be deleted; the dev box server has set its status to Failed.
+
+          # ---- tearDownDevBox, and the end of deleteApp ----
+          TearDown:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${TearDownFunctionArn}
+              Payload:
+                token.$: $.token
+                prodApiServer.$: $.prodApiServer
+                subscriptionId.$: $.subscriptionId
+                appId.$: $.appId
+            ResultSelector:
+              instanceIds.$: $.Payload.instanceIds
+            ResultPath: $.teardown
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: StepFailed
+            Next: AfterTearDown
+
+          AfterTearDown:
+            Type: Choice
+            Choices:
+              - Variable: $.action
+                StringEquals: deleteApp
+                Next: DeleteDone
+            Default: TearDownDone
+
+          TearDownDone:
+            Type: Pass
+            Parameters:
+              status: Terminated
+              instanceIds.$: $.teardown.instanceIds
+            End: true
+
+          DeleteDone:
+            Type: Pass
+            Parameters:
+              status: Deleted
+              instanceIds.$: $.teardown.instanceIds
+            End: true
+
+          StepFailed:
+            Type: Fail
+            Error: DevBoxStepFailed
+            Cause: A step failed; see the execution history for the failing state.
+
+
+Outputs:
+  DevBoxStateMachineArn:
+    Description: "Start an execution with {action: launchDevBox | tearDownDevBox | initApp | deleteApp, name, amiId, token, repo, prodApiServer, email, subscriptionId, appId, s3Bucket, githubSource}"
+    Value: !Ref DevBoxStateMachine
+  DevBoxStateMachineName:
+    Description: "The state machine's fixed name; studio-portal builds its ARN from it"
+    Value: !GetAtt DevBoxStateMachine.Name
+  DevBoxEc2CreationFunctionArn:
+    Description: "Launches a dev box (with its role and permissions boundaries)"
+    Value: !GetAtt DevBoxEc2CreationFunction.Arn
+  DevBoxTriggerRoleArn:
+    Description: "Role the studio portal assumes to start the state machine in this account and region"
+    Value: !GetAtt DevBoxTriggerRole.Arn

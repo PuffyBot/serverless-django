@@ -1,0 +1,61 @@
+/* Django green as the primary color (the theme's "custom" primary). */
+:root {
+  --md-primary-fg-color: #0c4b33;
+  --md-primary-fg-color--light: #2f7a5a;
+  --md-primary-fg-color--dark: #092e20;
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #ffffffb3;
+}
+
+/* #0c4b33 is too dark to read as link text on the dark theme, so use a lighter green there. */
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: #44b78b;
+}
+
+/* The tab bar below the header: light green with dark green text. */
+.md-tabs {
+  background-color: #45b78b;
+  color: #092e20;
+}
+.md-tabs__link {
+  opacity: 0.8;
+}
+.md-tabs__link:hover,
+.md-tabs__item--active .md-tabs__link {
+  opacity: 1;
+}
+
+/* Taller header bar: 82px instead of Material's 48px (2.4rem; the root font size is 20px).
+   The header's content stays centered, and everything that sits below or scrolls under
+   the sticky header is moved down by the same 34px (1.7rem). */
+.md-header__inner {
+  min-height: 82px;
+}
+.md-header--lifted ~ .md-container .md-sidebar {
+  top: 6.5rem;                 /* was 4.8rem: header + tabs */
+}
+.md-header--lifted ~ .md-container .md-typeset :target {
+  --md-scroll-margin: 7.7rem;  /* was 6rem: keeps jumped-to headings clear of the header */
+}
+.md-top {
+  top: 4.9rem;                 /* was 3.2rem: the "back to top" button */
+}
+
+/* Site name in the header: a rounded, heavy face close to the Django logo's lettering
+   (the logo itself is an image, not a font), and larger than Material's default 0.9rem. */
+.md-header__ellipsis > .md-header__topic:first-child {
+  font-family: "Nunito", var(--md-text-font-family);
+  font-weight: 800;
+  font-size: 1.25rem;
+  letter-spacing: 0.01em;
+}
+
+/* Home page (template: home.html): no sidebar column next to the full-width sections. */
+.md-main__inner:has(> main.home) > .md-sidebar--secondary {
+  display: none !important;
+}
+@media screen and (min-width: 76.25em) {
+  .md-main__inner:has(> main.home) > .md-sidebar--primary {
+    display: none !important;
+  }
+}

@@ -1,0 +1,6 @@
+requests
+bcrypt
+simplejson
+boto3
+stripe
+python-dateutil

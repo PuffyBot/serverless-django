@@ -1,0 +1,23 @@
+{% extends "main.html" %}
+
+{% block styles %}
+{{ super() }}
+<link rel="stylesheet" href="{{ 'stylesheets/home.css' | url }}">
+<style>
+  /* Hide the sidebars on desktop (the drawer stays on mobile and tablet) and the table of contents. */
+  @media screen and (min-width: 76.25em) {
+    .md-sidebar--primary { display: none !important; }
+  }
+  .md-sidebar--secondary { display: none !important; }
+</style>
+{% endblock %}
+
+{% block hero %}{% endblock %}
+
+{% block content %}{% endblock %}
+
+{% block container %}
+<main class="home">
+  {{ page.content }}
+</main>
+{% endblock %}

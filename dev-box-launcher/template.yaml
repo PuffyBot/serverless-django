@@ -1,0 +1,725 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  dev-box-launcher
+
+  Step function to launch EC2 for dev box
+
+# More info about Globals: https://github.com/awslabs/serverless-application-model/blob/master/docs/globals.rst
+Globals:
+  Function:
+    Timeout: 600
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t4g.small
+  VolumeSizeGb:
+    Type: Number
+    Default: 30
+  # What the dev box may `sam deploy`. The box's role only reaches stacks, IAM roles, Lambda functions, S3
+  # buckets and DynamoDB tables whose names start with this prefix (lowercase, because S3 bucket names are
+  # lowercase). DynamoDB table names are case-sensitive, so the tables must start with it in lowercase too.
+  DeployStackPrefix:
+    Type: String
+    Default: sam-
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+
+Resources:
+
+  # ---------- Git remote for the dev box repos (git-remote-s3: git clone s3://<bucket>/<repo>) ----------
+  GitBucket:
+    Type: AWS::S3::Bucket
+    # The repositories live here, so deleting the stack must not delete them.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub sam-git-bucket-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  GitBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref GitBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt GitBucket.Arn
+              - !Sub ${GitBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  DevBoxIpAllocationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: DevBoxIpAllocationPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          # AllocateAddress and DescribeAddresses do not support resource-level restrictions.
+          - Effect: Allow
+            Action:
+              - ec2:AllocateAddress
+              - ec2:DescribeAddresses
+            Resource: "*"
+          # Tags may only be applied while allocating an address, not afterwards.
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+            Condition:
+              StringEquals:
+                ec2:CreateAction: AllocateAddress
+
+  DevBoxIpAllocationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: dev_box_handler.handle_ip_allocation
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 30
+      Role: !GetAtt DevBoxIpAllocationFunctionRole.Arn
+
+  # ---------- The role the dev box EC2 instance runs with ----------
+  DevBoxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [ec2.amazonaws.com]
+      ManagedPolicyArns:
+        # Session Manager shell access
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+      # Start-up: what user-data.sh and the dev box services need.
+      - PolicyName: DevBoxInitialization
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: AttachElasticIp
+            Effect: Allow
+            Action: ec2:DescribeAddresses
+            Resource: "*"
+          - Effect: Allow
+            Action: ec2:AssociateAddress
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+          - Sid: CodingAgentBedrock
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*
+          - Sid: GitBucket
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt GitBucket.Arn
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject   # git-remote-s3 removes superseded bundles when it pushes
+            Resource: !Sub ${GitBucket.Arn}/*
+      # `sam build && sam deploy` of the sam-example stack: CloudFormation, SAM's artifact bucket, and the
+      # services that stack uses. CloudFormation creates the resources with these same permissions.
+      - PolicyName: DevBoxSamDeployCore
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: CloudFormation
+            Effect: Allow
+            Action:
+              - cloudformation:CreateChangeSet
+              - cloudformation:DescribeChangeSet
+              - cloudformation:ExecuteChangeSet
+              - cloudformation:DeleteChangeSet
+              - cloudformation:DescribeStacks
+              - cloudformation:DescribeStackEvents
+              - cloudformation:DescribeStackResources
+              - cloudformation:ListStackResources
+              - cloudformation:GetTemplate
+              - cloudformation:GetTemplateSummary
+              - cloudformation:DeleteStack
+            Resource:
+              - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${DeployStackPrefix}*/*
+              - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*
+          - Sid: SamTransform
+            Effect: Allow
+            Action: cloudformation:CreateChangeSet
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+          - Sid: SamArtifactBucket
+            Effect: Allow
+            Action:
+              - s3:GetBucketLocation
+              - s3:ListBucket
+              - s3:GetBucketVersioning
+              - s3:GetEncryptionConfiguration
+            Resource: !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-*
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource: !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-*/*
+          - Sid: AppBuckets
+            Effect: Allow
+            Action: s3:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::${DeployStackPrefix}*
+              - !Sub arn:${AWS::Partition}:s3:::${DeployStackPrefix}*/*
+      - PolicyName: DevBoxSamDeployServices
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: Lambda
+            Effect: Allow
+            Action: lambda:*
+            Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DeployStackPrefix}*
+          - Sid: ApiGateway
+            Effect: Allow
+            Action: apigateway:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/*
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/account
+          - Sid: CloudFront
+            Effect: Allow
+            Action: cloudfront:*
+            Resource: "*"   # creating distributions, functions and access controls cannot be limited by resource
+          - Sid: DynamoDbTableManagement
+            Effect: Allow
+            Action:
+              - dynamodb:CreateTable
+              - dynamodb:DeleteTable
+              - dynamodb:DescribeTable
+              - dynamodb:UpdateTable
+              - dynamodb:DescribeContinuousBackups
+              - dynamodb:UpdateContinuousBackups
+              - dynamodb:DescribeTimeToLive
+              - dynamodb:UpdateTimeToLive
+              - dynamodb:TagResource
+              - dynamodb:UntagResource
+              - dynamodb:ListTagsOfResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DeployStackPrefix}*
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DeployStackPrefix}*/index/*
+          # NOTE: letting this role create roles and give them policies is the one broad grant here: a role it
+          # creates can hold any permission. It is limited to roles whose names start with the deploy prefix,
+          # and PassRole is limited to Lambda. Add a permissions boundary to tighten it further.
+          - Sid: IamRolesForDeployedStacks
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:DeleteRole
+              - iam:GetRole
+              - iam:UpdateRole
+              - iam:UpdateAssumeRolePolicy
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+              - iam:ListRolePolicies
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:ListRoleTags
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DeployStackPrefix}*
+          - Sid: IamManagedPoliciesForDeployedStacks
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:DeletePolicy
+              - iam:GetPolicy
+              - iam:GetPolicyVersion
+              - iam:ListPolicyVersions
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicyVersion
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${DeployStackPrefix}*
+          - Sid: PassDeployedRolesToLambda
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DeployStackPrefix}*
+            Condition:
+              StringEquals:
+                iam:PassedToService: lambda.amazonaws.com
+
+  DevBoxEc2CreationFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: DevBoxEc2CreationPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+              - ec2:DescribeVpcs
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeImages
+            Resource: "*"
+          - Effect: Allow
+            Action:
+              - ec2:CreateSecurityGroup
+              - ec2:AuthorizeSecurityGroupIngress
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*
+          - Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*
+              # Any AMI: the image id is chosen per execution. (Any image the caller can launch; no owner filter,
+              # so another account's public AMI works too.)
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
+          # tags may only be applied as part of creating the resource
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+            Condition:
+              StringEquals:
+                ec2:CreateAction: [RunInstances, CreateSecurityGroup]
+          # Each box gets its own role (dev-box-<allocation id>) holding the permissions of DevBoxRole and the
+          # app's Lambda role. Reading those two roles needs read access to roles in general.
+          - Sid: ReadAppStackOutputs
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/*/*
+          - Sid: ReadDevBoxRole
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:ListRolePolicies
+              - iam:GetRolePolicy
+              - iam:ListAttachedRolePolicies
+            Resource: !GetAtt DevBoxRole.Arn
+          # NOTE: this lets the function give a dev-box-* role any permission it chooses (the code only copies
+          # DevBoxRole and attaches the app policy). A permissions boundary on these roles would cap that.
+          - Sid: CreateBoxRoles
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:GetRole        # a retry finds the role a failed attempt already created
+              - iam:TagRole
+              - iam:PutRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Effect: Allow
+            Action: iam:AttachRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              ArnLike:
+                iam:PolicyARN:
+                  - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+                  # the app stack's managed policy: its name is <stack name>-app-policy
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${DeployStackPrefix}*
+          - Sid: CreateBoxInstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:CreateInstanceProfile
+              - iam:TagInstanceProfile
+              - iam:AddRoleToInstanceProfile
+              - iam:GetInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
+          - Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              StringEquals:
+                iam:PassedToService: ec2.amazonaws.com
+
+  DevBoxEc2CreationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: dev_box_handler.handle_ec2_creation
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 180   # waiting for a new IAM role to become usable by EC2 can take up to a minute
+      Role: !GetAtt DevBoxEc2CreationFunctionRole.Arn
+      Environment:
+        Variables:
+          INSTANCE_TYPE: !Ref InstanceType
+          VOLUME_SIZE_GB: !Ref VolumeSizeGb
+          DEV_BOX_ROLE_NAME: !Ref DevBoxRole
+
+  DevBoxEc2CheckFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      # Only calls HTTPS endpoints, so it needs no AWS permissions beyond logging.
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  DevBoxEc2CheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: dev_box_handler.handle_check_ec2
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 30
+      Role: !GetAtt DevBoxEc2CheckFunctionRole.Arn
+
+  DevBoxSetupFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      # Only calls HTTPS endpoints, so it needs no AWS permissions beyond logging.
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  DevBoxSetupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: dev_box_handler.handle_dev_box_setup
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 900   # the Lambda maximum: setup clones the repo and sam build runs before the backend is up
+      Role: !GetAtt DevBoxSetupFunctionRole.Arn
+      Environment:
+        Variables:
+          GIT_BUCKET: !Ref GitBucket
+
+  DevBoxTearDownFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [lambda.amazonaws.com]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+      - PolicyName: DevBoxTearDownPolicy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ec2:DescribeAddresses
+              - ec2:DescribeSecurityGroups
+            Resource: "*"
+          # Destructive actions only on resources the launcher created (Name tag dev-box-*).
+          - Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: dev-box-*
+          - Effect: Allow
+            Action: ec2:DeleteSecurityGroup
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: dev-box-*
+          - Effect: Allow
+            Action: ec2:ReleaseAddress
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: dev-box-*
+          # The per-box role and instance profile that handle_ec2_creation made (always named dev-box-*).
+          - Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:ListRolePolicies
+              - iam:DeleteRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:DetachRolePolicy
+              - iam:DeleteRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Effect: Allow
+            Action:
+              - iam:GetInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+              - iam:DeleteInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
+
+  DevBoxTearDownFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: dev_box_handler.handle_dev_box_tear_down
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 600   # waiting for the instance to finish terminating takes a few minutes
+      Role: !GetAtt DevBoxTearDownFunctionRole.Arn
+
+  DevBoxStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [states.amazonaws.com]
+      Policies:
+      - PolicyName: InvokeDevBoxFunctions
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+              - !GetAtt DevBoxIpAllocationFunction.Arn
+              - !GetAtt DevBoxEc2CreationFunction.Arn
+              - !GetAtt DevBoxEc2CheckFunction.Arn
+              - !GetAtt DevBoxSetupFunction.Arn
+
+  # Input: {"name", "amiId", "token", "repo", "stack", "prodApiServer"}
+  # Output: {"status": "Ready", "url", "instanceId"}
+  # The token travels through the execution history, so limit who may read executions of this machine.
+  DevBoxStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      Role: !GetAtt DevBoxStateMachineRole.Arn
+      DefinitionSubstitutions:
+        IpAllocationFunctionArn: !GetAtt DevBoxIpAllocationFunction.Arn
+        Ec2CreationFunctionArn: !GetAtt DevBoxEc2CreationFunction.Arn
+        Ec2CheckFunctionArn: !GetAtt DevBoxEc2CheckFunction.Arn
+        SetupFunctionArn: !GetAtt DevBoxSetupFunction.Arn
+      Definition:
+        Comment: Provision a dev box EC2 instance, set it up, and mark it Ready
+        TimeoutSeconds: 3600   # an instance that never comes up must not poll forever
+        StartAt: AllocateIp
+        States:
+          AllocateIp:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${IpAllocationFunctionArn}
+              Payload:
+                name.$: $.name
+            ResultSelector:
+              allocationId.$: $.Payload.allocationId
+              publicIp.$: $.Payload.publicIp
+              hostname.$: $.Payload.hostname
+            ResultPath: $.ip
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: ProvisioningFailed
+            Next: CreateEc2
+
+          CreateEc2:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${Ec2CreationFunctionArn}
+              Payload:
+                allocationId.$: $.ip.allocationId
+                amiId.$: $.amiId
+                prodApiServer.$: $.prodApiServer
+                stack.$: $.stack
+                name.$: $.name
+            ResultSelector:
+              instanceId.$: $.Payload.instanceId
+              securityGroupId.$: $.Payload.securityGroupId
+              roleArn.$: $.Payload.roleArn
+            ResultPath: $.ec2
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: ProvisioningFailed
+            Next: WaitForBoot
+
+          # Boot, attach the Elastic IP, get a certificate, start the dev-box server
+          WaitForBoot:
+            Type: Wait
+            Seconds: 60
+            Next: CheckEc2
+
+          CheckEc2:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${Ec2CheckFunctionArn}
+              Payload:
+                hostname.$: $.ip.hostname
+                token.$: $.token
+                repo.$: $.repo
+                prodApiServer.$: $.prodApiServer
+                instanceId.$: $.ec2.instanceId
+                roleArn.$: $.ec2.roleArn
+            ResultSelector:
+              ready.$: $.Payload
+            ResultPath: $.check
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: ProvisioningFailed
+            Next: IsBoxUp
+
+          IsBoxUp:
+            Type: Choice
+            Choices:
+              - Variable: $.check.ready
+                BooleanEquals: true
+                Next: SetupBox
+            Default: WaitToRecheck
+
+          WaitToRecheck:
+            Type: Wait
+            Seconds: 20
+            Next: CheckEc2
+
+          SetupBox:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SetupFunctionArn}
+              Payload:
+                hostname.$: $.ip.hostname
+                token.$: $.token
+                repo.$: $.repo
+                prodApiServer.$: $.prodApiServer
+            ResultSelector:
+              status.$: $.Payload.status
+              url.$: $.Payload.url
+            ResultPath: $.setup
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: ProvisioningFailed
+            Next: Done
+
+          # Final output without the token
+          Done:
+            Type: Pass
+            Parameters:
+              status.$: $.setup.status
+              url.$: $.setup.url
+              instanceId.$: $.ec2.instanceId
+            End: true
+
+          ProvisioningFailed:
+            Type: Fail
+            Error: DevBoxProvisioningFailed
+            Cause: A provisioning step failed; see the execution history for the failing state.
+
+Outputs:
+  DevBoxIpAllocationFunctionArn:
+    Description: Allocates an Elastic IP for a dev box
+    Value: !GetAtt DevBoxIpAllocationFunction.Arn
+  DevBoxEc2CreationFunctionArn:
+    Description: Launches the dev box EC2 instance
+    Value: !GetAtt DevBoxEc2CreationFunction.Arn
+  DevBoxEc2CheckFunctionArn:
+    Description: Checks whether the dev box is serving and reports it to the prod API
+    Value: !GetAtt DevBoxEc2CheckFunction.Arn
+  DevBoxSetupFunctionArn:
+    Description: Sets up the dev box, waits for its services, and marks it Ready
+    Value: !GetAtt DevBoxSetupFunction.Arn
+  DevBoxStateMachineArn:
+    Description: Start an execution with {name, amiId, token, repo, stack, prodApiServer}
+    Value: !Ref DevBoxStateMachine
+  DevBoxTearDownFunctionArn:
+    Description: Terminates a dev box and releases its resources
+    Value: !GetAtt DevBoxTearDownFunction.Arn
+  DevBoxRoleArn:
+    Description: Role the dev box EC2 instances run with
+    Value: !GetAtt DevBoxRole.Arn
+  GitBucketName:
+    Description: Git bucket for dev box repos (the setup function reads it from its GIT_BUCKET variable)
+    Value: !Ref GitBucket
+  GitBucketArn:
+    Description: ARN of the git bucket
+    Value: !GetAtt GitBucket.Arn
