@@ -78,7 +78,7 @@
                             <label class="label">Status</label>
                           </div>
                           <div class="field-body">
-                            <div class="field is-narrow">
+                            <div class="field">
                               <div class="control">
                                 <span class="tag is-medium status-tag" :class="{'is-success': sub.status == 'Active'}">
                                   {{ sub.status }}
@@ -129,7 +129,7 @@
                             <label class="label">Period</label>
                           </div>
                           <div class="field-body">
-                            <div class="field is-narrow">
+                            <div class="field">
                               <div class="control static-field-value">
                                 <input class="input is-static" type="text" :value="sub.periodLabel" readonly />
                               </div>
@@ -145,7 +145,7 @@
                             <label class="label">App</label>
                           </div>
                           <div class="field-body">
-                            <div class="field is-narrow">
+                            <div class="field">
                               <div class="control">
                                 <button class="button is-link" :class="{'is-loading': launching}" @click="launchApp(sub)">
                                   Launch App
@@ -155,43 +155,119 @@
                           </div>
                         </div>
 
-                        <hr v-if="subAppMap[sub.id]" />
+                        <hr v-if="sub.appId" />
+
+                        <div v-if="sub.appId && !subAppMap[sub.id]">
+                          <span class="icon is-medium is-size-4">
+                            <i class="fas fa-spinner fa-pulse"></i>
+                          </span>
+                        </div>
 
                         <div class="field is-horizontal" v-if="subAppMap[sub.id]">
                           <div class="field-label is-normal">
                             <label class="label">App</label>
                           </div>
                           <div class="field-body">
-                            <div class="field is-narrow">
+                            <div class="field" :class="{'is-grouped': subAppMap[sub.id].status == 'Ready'}">
                               <div class="control">
-                                <span class="tag is-medium status-tag" :class="{'is-success': subAppMap[sub.id].status == 'Active'}" v-if="!refreshing">
-                                  {{ subAppMap[sub.id].status }}
+                                <span class="tag is-medium status-tag" :class="{'is-success': subAppMap[sub.id].status == 'Ready'}" v-if="!refreshing">
+                                  <span>{{ subAppMap[sub.id].status }}</span>
+                                  <span v-if="subAppMap[sub.id].status == 'Initializing' && subAppMap[sub.id].devBox">{{ ': ' + subAppMap[sub.id].devBox.status }}</span>
                                 </span>
                                 <span class="icon status-spinner" v-else>
                                   <i class="fas fa-spinner fa-pulse"></i>
                                 </span>
                               </div>
-                              <p class="help is-info" v-if="subAppMap[sub.id].status != 'Active'">
-                                It might take up to 5 minutes to launch your app ...
+                              <p class="control" v-if="subAppMap[sub.id].status == 'Ready'">
+                                <button class="button is-danger is-light" @click="deleteApp(subAppMap[sub.id])">
+                                  <span>Delete</span>
+                                  <span class="icon is-small">
+                                    <i class="fas fa-times"></i>
+                                  </span>
+                                </button>
                               </p>
-                              <button class="button" @click="stopDevBox(sub.id, subAppMap[sub.id].id)">Stop dev box</button>
-                              <button class="button" @click="startDevBox(sub.id, subAppMap[sub.id].id)">Start dev box</button>
-                              <button class="button" @click="deleteApp(sub.id, subAppMap[sub.id].id)">Delete app</button>
+                              <p class="help is-info" v-if="subAppMap[sub.id].status == 'Creating' || subAppMap[sub.id].status == 'Initializing'">
+                                It might take several minutes to have your app ready ...
+                              </p>
                             </div>
                           </div>
                         </div>
 
-                        <div class="field is-horizontal" v-if="subAppMap[sub.id] && subAppMap[sub.id].status == 'Active'">
+                        <div class="field is-horizontal" v-if="subAppMap[sub.id] && subAppMap[sub.id].status == 'Ready'">
                           <div class="field-label is-normal">
-                            <label class="label claw-label">App</label>
+                            <label class="label">Url</label>
                           </div>
                           <div class="field-body">
-                            <div class="field is-narrow">
+                            <div class="field">
                               <div class="control">
-                                <a class="button is-ghost claw-url" target="_blank" :href="subAppMap[sub.id].url">
-                                  <span>Secure App URL</span>
+                                <a class="app-url" :href="subAppMap[sub.id].url" target="_blank">
+                                  <span>{{subAppMap[sub.id].url}}</span>&nbsp;
                                   <span class="icon is-small">
                                     <i class="fas fa-external-link-alt"></i>
+                                  </span>
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="field is-horizontal" v-if="subAppMap[sub.id] && subAppMap[sub.id].status == 'Ready'">
+                          <div class="field-label is-normal">
+                            <label class="label">Admin</label>
+                          </div>
+                          <div class="field-body">
+                            <div class="field">
+                              <p class="control is-expanded">
+                                <input class="input is-static admin-email" readonly type="email" placeholder="Email" :value="email">
+                              </p>
+                            </div>
+                            <div class="field">
+                              <p class="control is-expanded has-icons-left">
+                                <input class="input is-static" readonly :type="showInitPassword ? 'text' : 'password'" :value="subAppMap[sub.id].initPassword">
+                                <span class="icon is-small is-left is-clickable" @click="showInitPassword = !showInitPassword">
+                                  <i class="fas fa-key"></i>
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="field is-horizontal" v-if="subAppMap[sub.id] && subAppMap[sub.id].status == 'Ready' && subAppMap[sub.id].devBox">
+                          <div class="field-label is-normal">
+                            <label class="label">Dev box</label>
+                          </div>
+                          <div class="field-body" v-if="subAppMap[sub.id].devBox.status == 'Ready'">
+                            <div class="field">
+                              <div class="control">
+                                <a class="app-url" :href="subAppMap[sub.id].devBox.url" target="_blank">
+                                  <span>{{subAppMap[sub.id].devBox.url}}</span>&nbsp;
+                                  <span class="icon is-small">
+                                    <i class="fas fa-external-link-alt"></i>
+                                  </span>
+                                </a>
+                                <a class="has-text-danger del-dev-box" @click="stopDevBox(subAppMap[sub.id])">
+                                  <span class="icon is-small">
+                                    <i class="fas fa-trash-alt"></i>
+                                  </span>
+                                </a>
+                              </div>
+                              <p class="help is-warning dev-box-help">
+                                Will be auto destroyed after no activity for half hour.
+                              </p>
+                            </div>
+                          </div>
+                          <div class="field-body" v-else>
+                            <div class="field">
+                              <div class="control">
+                                <span class="tag is-medium status-tag">
+                                  <span v-if="!refreshing">{{ subAppMap[sub.id].devBox.status }}</span>
+                                  <span v-else class="icon status-spinner">
+                                    <i class="fas fa-spinner fa-pulse"></i>
+                                  </span>
+                                </span>
+                                <a v-if="subAppMap[sub.id].devBox.status == 'Terminated'" class="has-text-link start-dev-box" @click="startDevBox(subAppMap[sub.id])">
+                                  <span class="icon is-small">
+                                    <i class="fas fa-play"></i>
                                   </span>
                                 </a>
                               </div>
@@ -251,12 +327,13 @@ export default {
       creating: false,
       subAppMap: {},
       launching: false,
-      interval: null,
+      intervalMap: {},
       refreshing: false,
       createAppModel: {
         opened: false,
         subscriptionId: null,
-      }
+      },
+      showInitPassword: false,
     }
   },
   computed: {
@@ -265,6 +342,9 @@ export default {
     },
     token () {
       return this.$store.state.user.token
+    },
+    email () {
+      return this.$store.state.user.email
     },
     unitPrice () {
       return this.$store.state.config.unitPrice
@@ -356,67 +436,196 @@ export default {
         subscriptionId: sub.id,
       }
     },
-    closeCreateAppModal (result) {
+    closeCreateAppModal (appId) {
+      if (appId) {
+        var subId = this.createAppModel.subscriptionId
+        for (var sub of this.subscriptions) {
+          if (sub.id == subId) {
+            sub.appId = appId
+          }
+        }
+        this.waitForAppStarted(this.createAppModel.subscriptionId)
+      }
       this.createAppModel = {
         opened: false,
         subscriptionId: null,
       }
     },
-    refreshApp (subId) {
-      if (this.interval) {
+    waitForAppStarted (subId) {
+      if (this.intervalMap[subId]) {
         return
       }
-      this.interval = setInterval(() => {
-        var app = this.subMappMap[subId]
-        if (app.status == 'Active') {
-          clearInterval(this.interval)
+      var vm = this
+      var newInterval = setInterval(() => {
+        var app = vm.subAppMap[subId]
+        if (app && (app.status == 'Ready' || app.status == 'Failed')) {
+          var interval = vm.intervalMap[subId]
+          clearInterval(interval)
+          vm.intervalMap[subId] = null
+        } else {
+          vm.getSubscriptionApp(subId)
         }
-        this.getSubscriptionApp(subId)
       }, 5000);
+      Vue.set(this.intervalMap, subId, newInterval)
     },
     getSubscriptionApp (subId) {
       this.refreshing = true
       this.$http.get(this.server + '/api/subscription/get-sub-app/' + subId).then(resp => {
-        this.subAppMap[subId] = resp.body
+        var app = resp.body
+        if (app.status == 'Creating' || app.status == 'Initializing') {
+          var interval = this.intervalMap[subId]
+          if (!interval) {
+            this.waitForAppStarted(subId)
+          }
+        } else if (app.status == 'Deleting') {
+          var interval = this.intervalMap[subId]
+          if (!interval) {
+            this.waitForAppDeleted(subId)
+          }
+        }
+        if (app.status == 'Deleted') {
+          this.subAppMap[subId] = null
+          for (var sub of this.subscriptions) {
+            if (sub.id == subId) {
+              sub.appId = null
+            }
+          }
+        } else {
+          this.subAppMap[subId] = app
+        }
         this.refreshing = false
       }).catch(err => {
+        this.subAppMap[subId] = null
+        for (var sub of this.subscriptions) {
+          if (sub.id == subId) {
+            sub.appId = null
+          }
+        }
         this.error = err.body
         this.refreshing = false
       })
     },
-    stopDevBox (subId, appId) {
-      console.log(subId, appId)
+    stopDevBox (app) {
+      var confirm = {
+        title: 'Stop dev box',
+        message: 'Are you sure to stop this dev box? The dev box can be restarted later, but uncommitted changes currently on this dev box will be gone. ',
+        button: 'Yes, I am sure.',
+        callback: {
+          context: this,
+          method: this.stopDevBoxConfirmed,
+          args: [app]
+        }
+      }
+      this.$store.commit('modals/openConfirmModal', confirm)
+    },
+    stopDevBoxConfirmed (app) {
+      var subId = app.subscriptionId
+      var appId = app.id
       var message = {}
-      this.waiting = true
       this.$http.post(this.server + '/api/subscription/stop-sub-app-dev-box/' + subId + '/' + appId, message).then(resp => {
-        
-        this.waiting = false
+        this.subAppMap[subId] = resp.body
+        this.waitForDevBoxStopped(subId)
       }).catch(err => {
         this.error = err.body
-        this.waiting = false
       })
     },
-    startDevBox (subId, appId) {
-      console.log(subId, appId)
+    waitForDevBoxStopped (subId) {
+      if (this.intervalMap[subId]) {
+        return
+      }
+      var vm = this
+      var newInterval = setInterval(() => {
+        var app = vm.subAppMap[subId]
+        if (app.devBox.status == 'Terminated') {
+          var interval = vm.intervalMap[subId]
+          clearInterval(interval)
+          vm.intervalMap[subId] = null
+        } else {
+          vm.getSubscriptionApp(subId)
+        }
+      }, 5000);
+      Vue.set(this.intervalMap, subId, newInterval)
+    },
+    startDevBox (app) {
+      var confirm = {
+        title: 'Start dev box',
+        message: 'Are you sure to start this dev box? This may take a couple of minute for the dev box ready.',
+        button: 'Yes, I am sure.',
+        callback: {
+          context: this,
+          method: this.startDevBoxConfirmed,
+          args: [app]
+        }
+      }
+      this.$store.commit('modals/openConfirmModal', confirm)
+    },
+    startDevBoxConfirmed (app) {
+      var subId = app.subscriptionId
+      var appId = app.id
       var message = {}
-      this.waiting = true
       this.$http.post(this.server + '/api/subscription/start-sub-app-dev-box/' + subId + '/' + appId, message).then(resp => {
-        this.waiting = false
+        this.subAppMap[subId] = resp.body
+        this.waitForDevBoxStarted(subId)
       }).catch(err => {
         this.error = err.body
-        this.waiting = false
       })
     },
-    deleteApp (subId, appId) {
-      console.log(subId, appId)
+    waitForDevBoxStarted (subId) {
+      if (this.intervalMap[subId]) {
+        return
+      }
+      var vm = this
+      var newInterval = setInterval(() => {
+        var app = vm.subAppMap[subId]
+        if (app.devBox.status == 'Ready') {
+          var interval = vm.intervalMap[subId]
+          clearInterval(interval)
+          vm.intervalMap[subId] = null
+        } else {
+          vm.getSubscriptionApp(subId)
+        }
+      }, 5000);
+      Vue.set(this.intervalMap, subId, newInterval)
+    },
+    deleteApp (app) {
+      var confirm = {
+        title: 'Delete app',
+        message: 'Are you sure to delete this app "' + app.name + '"? This will delete all the resources of the app. And this action CANNOT be undone.',
+        button: 'Yes, I am sure.',
+        callback: {
+          context: this,
+          method: this.deleteAppConfirmed,
+          args: [app]
+        }
+      }
+      this.$store.commit('modals/openConfirmModal', confirm)
+    },
+    deleteAppConfirmed (app) {
+      var subId = app.subscriptionId
+      var appId = app.id
       var message = {}
-      this.waiting = true
       this.$http.post(this.server + '/api/subscription/delete-subscription-app/' + subId + '/' + appId, message).then(resp => {
-        this.waiting = false
+        this.waitForAppDeleted(subId)
       }).catch(err => {
         this.error = err.body
-        this.waiting = false
       })
+    },
+    waitForAppDeleted (subId) {
+      if (this.intervalMap[subId]) {
+        return
+      }
+      var vm = this
+      var newInterval = setInterval(() => {
+        var app = vm.subAppMap[subId]
+        if (!app || app.status == 'Deleted' || app.status == 'Failed') {
+          var interval = vm.intervalMap[subId]
+          clearInterval(interval)
+          vm.intervalMap[subId] = null
+        } else {
+          vm.getSubscriptionApp(subId)
+        }
+      }, 5000);
+      Vue.set(this.intervalMap, subId, newInterval)
     },
   },
   mounted () {
@@ -426,10 +635,13 @@ export default {
         this.$http.get(this.server + '/api/subscription/get-user-subscriptions').then(resp => {
           var subscriptions = resp.body.map(this.makeSubscription)
           var subAppMap = {}
+          var intervalMap = {}
           for (var sub of subscriptions) {
             subAppMap[sub.id] = null
+            intervalMap[sub.id] = null
           }
           this.subAppMap = subAppMap
+          this.intervalMap = intervalMap
           this.subscriptions = subscriptions
           for (var sub of subscriptions) {
             if (sub.appId) {
@@ -471,12 +683,30 @@ export default {
   top: -2px;
 }
 
-.claw-label {
+.app-url {
   position: relative;
-  top: 2px;
+  top: 6px;
 }
 
-.claw-url {
-  padding-left: 0px !important;
+.admin-email {
+  text-overflow: ellipsis;
 }
+
+.dev-box-help {
+  position: relative;
+  top: 6px;
+}
+
+.del-dev-box {
+  position: relative;
+  top: 6px;
+  left: 20px;
+}
+
+.start-dev-box {
+  position: relative;
+  top: 5px;
+  left: 10px;
+}
+
 </style>

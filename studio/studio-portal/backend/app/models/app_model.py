@@ -5,10 +5,16 @@ APP_STATUSES = ['Creating', 'Initializing', 'Ready', 'Failed', 'Deleting', 'Dele
 
 class AppModel(Model):
     TableName = 'studio-portal-apps'
-    GSIs = {}
+    GSIs = {
+        'nameGSI': 'name',
+        'statusGSI': 'status',
+        'accountRegionGSI': 'accountRegion',
+    }
     Fields = [
         ('id', 'str'),
+        ('subscriptionId', 'str'),
         ('name', 'str', 'required'),
+        ('accountRegion', 'str'),
         ('s3Bucket', 'str'),
         ('status', 'enum', APP_STATUSES),
         ('url', 'str'),
@@ -27,3 +33,15 @@ class AppModel(Model):
         if resp.status_code != 200:
             return None
         return resp.json()
+
+    @classmethod
+    def query_all(cls, index_name, index_value):
+        items = []
+        start_key = None
+        while True:
+            result = cls.query(index_name, index_value, start_key=start_key)
+            items.extend(result['items'])
+            start_key = result.get('lastKey')
+            if not start_key:
+                return items
+

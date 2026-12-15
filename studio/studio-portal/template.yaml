@@ -120,10 +120,44 @@ Resources:
         -
           AttributeName: "id"
           AttributeType: "S"
+        -
+          AttributeName: "name"
+          AttributeType: "S"
+        -
+          AttributeName: "status"
+          AttributeType: "S"
+        -
+          AttributeName: "accountRegion"
+          AttributeType: "S"
       KeySchema:
         -
           AttributeName: "id"
           KeyType: "HASH"
+      GlobalSecondaryIndexes:
+        -
+          IndexName: "nameGSI"
+          KeySchema:
+            -
+              AttributeName: "name"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "ALL"
+        -
+          IndexName: "statusGSI"
+          KeySchema:
+            -
+              AttributeName: "status"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "ALL"
+        -
+          IndexName: "accountRegionGSI"
+          KeySchema:
+            -
+              AttributeName: "accountRegion"
+              KeyType: "HASH"
+          Projection:
+            ProjectionType: "ALL"
 
   # The permissions the app's Lambda runs with, kept as a managed policy so other roles (the dev box's) can
   # reference it: when this stack updates the policy, every role it is attached to sees the change.

@@ -1,14 +1,10 @@
-from ..models.subscription_model import SubscriptionModel
-from ..models.payment_model import PaymentModel
-import json
-import re
-import time
-import uuid
+import os, json, re, time, uuid
 from urllib.parse import urlsplit
-
 import boto3
 
 from ..models.app_model import AppModel, APP_STATUSES
+from ..models.subscription_model import SubscriptionModel
+from ..models.payment_model import PaymentModel
 from ..my_http import MyError, user_required
 
 
@@ -36,6 +32,12 @@ CREDENTIALS_MARGIN_SECONDS = 60
 
 GITHUB_SOURCE = 'https://github.com/PuffyBot/serverless-django'
 
+ACCOUNT_REGIONS = [
+    '669591254644:us-east-1',
+]
+MAX_APP_PER_REGION = 100
+S3_BUCKET_PREFIX = 'serverless-django-studio-git-bucket-'
+APP_DOMAIN = os.environ['APP_DOMAIN']
 
 def _https_url(value, name):
     """A cleaned https:// URL, or a 400. Only https is accepted, so a stored URL can never be a javascript:
@@ -88,7 +90,7 @@ def _step_functions_client(role_arn, region):
     return client
 
 
-def _start_dev_box_state_machine(name, state_input, account='669591254644', region='us-east-1'):
+def _start_dev_box_state_machine(name, state_input, account, region):
     """Start an execution of the app launcher's state machine in an account and region: assume the launcher's role
     there, then start the execution with it. `name` makes the execution unique: starting the same name with the
     same input again does nothing new. Returns the execution's ARN.
@@ -260,6 +262,17 @@ def update_sub_app(req, sub_id, app_id):
     app.save()
     return {'ok': True}
 
+def _get_available_account_region():
+    for account_region in ACCOUNT_REGIONS:
+        apps = AppModel.query_all('accountRegionGSI', account_region)
+        count = 0
+        for app in apps:
+            if app.status != 'Deleted':
+                count = count + 1
+        if count < MAX_APP_PER_REGION:
+            return account_region.split(':')
+    raise MyError('No available account and region', 400)
+
 @user_required
 def create_sub_app(req, sub_id):
     subscription = _get_subscription(sub_id)
@@ -276,8 +289,16 @@ def create_sub_app(req, sub_id):
     if not isinstance(name, str) or not APP_NAME.fullmatch(name) or len(name) > MAX_APP_NAME_LENGTH:
         raise MyError('The app name must look like sam-myapp: lowercase letters, digits and single hyphens, '
                       'at most ' + str(MAX_APP_NAME_LENGTH - len('sam-')) + ' characters after sam-', 400)
-    s3_bucket = 'serverless-django-studio-git-bucket-669591254644-us-east-1'
+    apps = AppModel.query_all('nameGSI', name)
+    for app in apps:
+        if app.status != 'Deleted':
+            raise MyError('Duplicated name: ' + name, 400)
+    
+    account, region = _get_available_account_region()
+    s3_bucket = S3_BUCKET_PREFIX + account + '-' + region
     data = {
+        'subscriptionId': sub_id,
+        'accountRegion': account + ':' + region,
         'name': name,
         's3Bucket': s3_bucket,
         'status': 'Creating',
@@ -289,7 +310,7 @@ def create_sub_app(req, sub_id):
         'name': name,
         'token': req.user.token,
         'repo': name,
-        'prodApiServer': 'https://studio.serverlessdjango.com',
+        'prodApiServer': APP_DOMAIN,
         'action': 'initApp',
         'email': req.user.email,
         'subscriptionId': sub_id,
@@ -299,14 +320,14 @@ def create_sub_app(req, sub_id):
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
-        _start_dev_box_state_machine('initApp-' + app.id, input)
+        _start_dev_box_state_machine('initApp-' + app.id, input, account, region)
     except Exception as e:
         print('Cannot start the dev box state machine: ' + type(e).__name__)
         subscription.appId = None
         subscription.save()
         AppModel.delete(app.id)
         raise MyError('Cannot start creating the app; please try again', 502)
-    return {'ok': True}
+    return app.data
 
 @user_required
 def delete_sub_app(req, sub_id, app_id):
@@ -320,12 +341,14 @@ def delete_sub_app(req, sub_id, app_id):
     app = AppModel.get(app_id)
     if not app:
         raise MyError('No such app: ' + app_id, 404)
-    s3_bucket = 'serverless-django-studio-git-bucket-669591254644-us-east-1'
+
+    account, region = app.accountRegion.split(':')
+    s3_bucket = S3_BUCKET_PREFIX + account + '-' + region
     input = {
         'name': app.name,
         'token': req.user.token,
         'repo': app.name,
-        'prodApiServer': 'https://studio.serverlessdjango.com',
+        'prodApiServer': APP_DOMAIN,
         'action': 'deleteApp',
         'email': req.user.email,
         'subscriptionId': sub_id,
@@ -335,7 +358,7 @@ def delete_sub_app(req, sub_id, app_id):
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
-        _start_dev_box_state_machine('deleteApp-' + app.id, input)
+        _start_dev_box_state_machine('deleteApp-' + app.id, input, account, region)
     except Exception as e:
         print('Cannot start the dev box state machine: ' + type(e).__name__)
         raise MyError('Cannot stop dev box; please try again', 502)
@@ -372,12 +395,21 @@ def stop_sub_app_dev_box(req, sub_id, app_id):
     app = AppModel.get(app_id)
     if not app:
         raise MyError('No such app: ' + app_id, 404)
-    s3_bucket = 'serverless-django-studio-git-bucket-669591254644-us-east-1'
+    if not app.devBox:
+        raise MyError('No app dev box: ' + app_id, 404)
+    if not app.devBox['status'] == 'Ready':
+        raise MyError('Dev box is not ready: ' + app_id, 404)
+
+    app.devBox = {'status': 'Terminating'}
+    app.save()
+
+    account, region = app.accountRegion.split(':')
+    s3_bucket = S3_BUCKET_PREFIX + account + '-' + region
     input = {
         'name': app.name,
         'token': req.user.token,
         'repo': app.name,
-        'prodApiServer': 'https://studio.serverlessdjango.com',
+        'prodApiServer': APP_DOMAIN,
         'action': 'tearDownDevBox',
         'email': req.user.email,
         'subscriptionId': sub_id,
@@ -387,11 +419,11 @@ def stop_sub_app_dev_box(req, sub_id, app_id):
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
-        _start_dev_box_state_machine(_unique_execution_name('tearDownDevBox', app.id), input)
+        _start_dev_box_state_machine(_unique_execution_name('tearDownDevBox', app.id), input, account, region)
     except Exception as e:
         print('Cannot start the dev box state machine: ' + type(e).__name__)
         raise MyError('Cannot stop dev box; please try again', 502)
-    return {'ok': True}
+    return app.data
 
 @user_required
 def start_sub_app_dev_box(req, sub_id, app_id):
@@ -405,12 +437,20 @@ def start_sub_app_dev_box(req, sub_id, app_id):
     app = AppModel.get(app_id)
     if not app:
         raise MyError('No such app: ' + app_id, 404)
-    s3_bucket = 'serverless-django-studio-git-bucket-669591254644-us-east-1'
+    if not app.devBox:
+        raise MyError('No app dev box: ' + app_id, 404)
+    if not app.devBox['status'] == 'Terminated':
+        raise MyError('Dev box is not terminated: ' + app_id, 404)
+
+    app.devBox = {'status': 'Creating'}
+    app.save()
+    account, region = app.accountRegion.split(':')
+    s3_bucket = S3_BUCKET_PREFIX + account + '-' + region
     input = {
         'name': app.name,
         'token': req.user.token,
         'repo': app.name,
-        'prodApiServer': 'https://studio.serverlessdjango.com',
+        'prodApiServer': APP_DOMAIN,
         'action': 'launchDevBox',
         'email': req.user.email,
         'subscriptionId': sub_id,
@@ -420,8 +460,8 @@ def start_sub_app_dev_box(req, sub_id, app_id):
     }
     # Trigger the state machine. If it cannot be started, take the app back out so the subscription can try again.
     try:
-        _start_dev_box_state_machine(_unique_execution_name('launchDevBox', app.id), input)
+        _start_dev_box_state_machine(_unique_execution_name('launchDevBox', app.id), input, account, region)
     except Exception as e:
         print('Cannot start the dev box state machine: ' + type(e).__name__)
         raise MyError('Cannot stop dev box; please try again', 502)
-    return {'ok': True}
+    return app.data
