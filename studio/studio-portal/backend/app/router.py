@@ -66,6 +66,7 @@ def handle(event, context):
             ('POST', '/api/subscription/update-sub-name/:sub_id', subscription_controller.update_name),
             ('GET', '/api/subscription/get-sub-payments/:sub_id', subscription_controller.get_sub_payments),
             ('GET', '/api/subscription/get-sub-app/:sub_id', subscription_controller.get_sub_app),
+            ('GET', '/api/subscription/get-sub-app-repo-url/:sub_id', subscription_controller.get_sub_app_repo_url),
             ('POST', '/api/subscription/check-sub-app/:sub_id/:app_id', subscription_controller.check_sub_app),
             ('POST', '/api/subscription/update-sub-app-dev-box/:sub_id/:app_id', subscription_controller.update_sub_app_dev_box),
             ('POST', '/api/subscription/update-sub-app/:sub_id/:app_id', subscription_controller.update_sub_app),

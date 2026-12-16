@@ -184,6 +184,19 @@ def get_sub_app(req, sub_id):
     return data
 
 @user_required
+def get_sub_app_repo_url(req, sub_id):
+    subscription = _get_subscription(sub_id)
+    if req.user.id != subscription.userId:
+        raise MyError('Only owner can see app!', 403)
+    if not subscription.appId:
+        raise MyError('No app!', 404)
+    app = AppModel.get(subscription.appId)
+    if not app:
+        raise MyError('No such app: ' + subscription.appId, 404)
+    repo_url = app.get_repo_download_url()
+    return {'repoUrl': repo_url}
+
+@user_required
 def check_sub_app(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
     if req.user.id != subscription.userId:

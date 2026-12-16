@@ -1,5 +1,6 @@
 import requests
 from .model import Model
+from ..services import s3_service
 
 APP_STATUSES = ['Creating', 'Initializing', 'Ready', 'Failed', 'Deleting', 'Deleted']
 
@@ -33,6 +34,11 @@ class AppModel(Model):
         if resp.status_code != 200:
             return None
         return resp.json()
+
+    def get_repo_download_url(self):
+        bucket_name = self.s3Bucket
+        object_name = self.name + '/refs/heads/main/repo.zip'
+        return s3_service.create_presigned_url(bucket_name, object_name)
 
     @classmethod
     def query_all(cls, index_name, index_value):

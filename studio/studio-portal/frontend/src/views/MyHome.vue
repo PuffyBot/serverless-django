@@ -172,7 +172,7 @@
                               <div class="control">
                                 <span class="tag is-medium status-tag" :class="{'is-success': subAppMap[sub.id].status == 'Ready'}" v-if="!refreshing">
                                   <span>{{ subAppMap[sub.id].status }}</span>
-                                  <span v-if="subAppMap[sub.id].status == 'Initializing' && subAppMap[sub.id].devBox">{{ ': ' + subAppMap[sub.id].devBox.status }}</span>
+                                  <span v-if="subAppMap[sub.id].status == 'Initializing' && subAppMap[sub.id].devBox && subAppMap[sub.id].devBox.status">{{ ': ' + subAppMap[sub.id].devBox.status.toLowerCase() }}</span>
                                 </span>
                                 <span class="icon status-spinner" v-else>
                                   <i class="fas fa-spinner fa-pulse"></i>
@@ -308,7 +308,7 @@
 
 <script>
 import Vue from 'vue'
-import CreateAppModal from '../components/modals/CreateAppModal.vue';
+import CreateAppModal from '../components/modals/CreateAppModal.vue'
 
 export default {
   name: 'my-home',
