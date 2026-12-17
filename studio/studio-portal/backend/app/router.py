@@ -76,6 +76,7 @@ def handle(event, context):
             ('POST', '/api/subscription/stop-sub-app-dev-box/:sub_id/:app_id', subscription_controller.stop_sub_app_dev_box),
             ('POST', '/api/subscription/start-sub-app-dev-box/:sub_id/:app_id', subscription_controller.start_sub_app_dev_box),
             ('POST', '/api/app/check-name-availability', app_controller.check_name_availability),
+            ('GET', '/api/app/get-active-apps', app_controller.get_active_apps),
         ])
         router.add_handlers(admin_controller.AdminRoutes)
         return router.route(req)

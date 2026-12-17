@@ -33,6 +33,21 @@ Parameters:
     Default: studio-portal-MyAppFunctionRole-*
     AllowedPattern: '^[A-Za-z0-9+=,.@_*?-]{1,64}$'
     Description: Name (a pattern) of the studio portal's Lambda role in StudioAccountId
+  # Used by the idle dev box stopper (DevBoxIdleStopperFunction) to call the studio portal API as its admin.
+  AppDomain:
+    Type: String
+    Default: 'https://studio.serverlessdjango.com'
+    AllowedPattern: '^https://.+$'
+    Description: Base URL of the studio portal API, such as https://studio.example.com
+  AdminEmail:
+    Type: String
+    Default: 'admin@example.com'
+    Description: Email of a studio portal admin user
+  AdminPassword:
+    Type: String
+    Default: '12345678'
+    NoEcho: true
+    Description: Password of that admin user
 
 Resources:
 
@@ -265,6 +280,28 @@ Resources:
         - arm64
       Timeout: 90   # update-sub-app, then get-sub-app (up to 45 seconds), then the box
       Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+
+  # Every 20 minutes: stops the dev box of any active app that has had no activity for half an hour.
+  DevBoxIdleStopperFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: lambda_handler.handle
+      Runtime: python3.14
+      Architectures:
+        - arm64
+      Timeout: 900   # it checks the apps one by one, and get-sub-app can take 30 seconds each
+      Role: !GetAtt DevBoxHttpsFunctionRole.Arn
+      Environment:
+        Variables:
+          APP_DOMAIN: !Ref AppDomain
+          ADMIN_EMAIL: !Ref AdminEmail
+          ADMIN_PASSWORD: !Ref AdminPassword
+      Events:
+        IdleCheckSchedule:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(20 minutes)
 
   # Removes a dev box and everything made for it. Only things tagged DevBoxApp (and named dev-box-*) are reachable.
   DevBoxTearDownFunctionRole:

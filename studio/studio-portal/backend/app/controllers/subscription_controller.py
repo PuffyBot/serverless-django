@@ -172,7 +172,7 @@ def get_sub_payments(req, sub_id):
 @user_required
 def get_sub_app(req, sub_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
     if not subscription.appId:
         raise MyError('No app!', 404)
@@ -199,9 +199,9 @@ def get_sub_app_repo_url(req, sub_id):
 @user_required
 def check_sub_app(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
-    if subscription.is_expired():
+    if subscription.is_expired() and (not req.user.isAdmin):
         raise MyError('Subscription has expired!', 403)
     if subscription.appId != app_id:
         raise MyError('Subscription does not have the app: ' + app_id, 403)
@@ -213,9 +213,9 @@ def check_sub_app(req, sub_id, app_id):
 @user_required
 def update_sub_app_dev_box(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
-    if subscription.is_expired():
+    if subscription.is_expired() and (not req.user.isAdmin):
         raise MyError('Subscription has expired!', 403)
     if subscription.appId != app_id:
         raise MyError('Subscription does not have the app: ' + app_id, 403)
@@ -248,9 +248,9 @@ def update_sub_app_dev_box(req, sub_id, app_id):
 @user_required
 def update_sub_app(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
-    if subscription.is_expired():
+    if subscription.is_expired() and (not req.user.isAdmin):
         raise MyError('Subscription has expired!', 403)
     if subscription.appId != app_id:
         raise MyError('Subscription does not have the app: ' + app_id, 403)
@@ -380,9 +380,9 @@ def delete_sub_app(req, sub_id, app_id):
 @user_required
 def remove_sub_app_id(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
-    if subscription.is_expired():
+    if subscription.is_expired() and (not req.user.isAdmin):
         raise MyError('Subscription has expired!', 403)
     if subscription.appId != app_id:
         raise MyError('Subscription does not have the app: ' + app_id, 403)
@@ -399,9 +399,9 @@ def remove_sub_app_id(req, sub_id, app_id):
 @user_required
 def stop_sub_app_dev_box(req, sub_id, app_id):
     subscription = _get_subscription(sub_id)
-    if req.user.id != subscription.userId:
+    if req.user.id != subscription.userId and (not req.user.isAdmin):
         raise MyError('Only owner can see app!', 403)
-    if subscription.is_expired():
+    if subscription.is_expired() and (not req.user.isAdmin):
         raise MyError('Subscription has expired!', 403)
     if subscription.appId != app_id:
         raise MyError('Subscription does not have the app: ' + app_id, 403)
