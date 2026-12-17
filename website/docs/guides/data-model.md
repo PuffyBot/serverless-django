@@ -8,7 +8,7 @@ Each data model is a Python class in `backend/app/models/` that stands for one D
 from .model import Model
 
 class UserModel(Model):
-    TableName = 'sam-myapp-users'
+    TableName = 'sam-myapp.users'
     GSIs = {
         'emailGSI': 'email',
         'tokenGSI': 'token',
@@ -95,7 +95,7 @@ Each model needs a matching DynamoDB table in `template.yaml`, with the same tab
   UsersTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: "sam-myapp-users"          # same as TableName in the model
+      TableName: "sam-myapp.users"          # same as TableName in the model
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:                  # only the key and index attributes
         - AttributeName: "id"

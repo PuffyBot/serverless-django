@@ -7,7 +7,7 @@ from ..errors import MyError
 
 
 class UserModel(Model):
-    TableName = 'sam-example-users'
+    TableName = 'sam-example.users'
     GSIs = {
         'emailGSI': 'email',
         'tokenGSI': 'token',

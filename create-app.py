@@ -7,14 +7,14 @@ A few places that name the app or its region are then changed, so the copy deplo
 
 Inputs, from the command line or asked interactively:
   <app name>  lowercase letters, digits and single hyphens, starting with a letter. The app is sam-<app name>.
-  <region>    us-west-2 (default) or us-east-1 or us-east-2.
+  <region>    us-west-2 (default) or us-east-1 or us-east-2 or us-west-1.
   --boundary  optional. The IAM managed policy to set as the permissions boundary of every IAM role in the app's
               template: a policy name (in the account that deploys the app) or a full policy ARN. The roles can then
               never do more than that policy allows. The app is then one that runs on a studio dev box, so the
               template also loses the permissions to look at, launch and terminate a dev box (get_dev_box_status,
               launch_dev_box and terminate_dev_box in admin_controller.py). Without it, template.yaml is left as it is.
 
-Usage: ./create-app.py [app-name] [--region us-west-2|us-east-1|us-east-2] [--boundary policy-name-or-arn]
+Usage: ./create-app.py [app-name] [--region us-west-2|us-east-1|us-east-2|us-west-1] [--boundary policy-name-or-arn]
 """
 import argparse
 import re
@@ -27,6 +27,7 @@ SOURCE_NAME = 'sam-example'
 DEFAULT_REGION = 'us-west-2'
 # The dev box AMI of each region (an AMI exists in one region only).
 DEV_BOX_AMI_IDS = {
+    'us-west-1': 'ami-011e9bb9b3f72911b',
     'us-west-2': 'ami-0d36e3b3bcaacca44',
     'us-east-1': 'ami-0409adfd73411a8e7',
     'us-east-2': 'ami-0a274e19a7c1eef9d',
@@ -192,8 +193,8 @@ def customize(root, name, region, boundary=None):
     # 7. admin script
     replace_line(root, 'backend/create_admin.py', r'^DEFAULT_REGION = .*$', f"DEFAULT_REGION = '{region}'")
     # 8. DynamoDB table name
-    replace_text(root, 'backend/app/models/user_model.py', f"TableName = '{SOURCE_NAME}-users'",
-                 f"TableName = '{app}-users'", expected=1)
+    replace_text(root, 'backend/app/models/user_model.py', f"TableName = '{SOURCE_NAME}.users'",
+                 f"TableName = '{app}.users'", expected=1)
     # 9. DynamoDB region
     replace_text(root, 'backend/app/services/dynamo_service.py', f"region='{DEFAULT_REGION}'",
                  f"region='{region}'", expected=4)

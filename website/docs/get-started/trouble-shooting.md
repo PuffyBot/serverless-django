@@ -25,7 +25,7 @@ If you use another region (`us-east-1` or `us-east-2` is also supported), pass `
 
 ## Duplicate resource names
 
-When you deploy several web apps, give each one a different app name. Many resource names are made from the app name, and some AWS resources must be unique for the whole account or even globally. Reusing a name makes deployments in different stacks conflict. For example, the DynamoDB table `sam-<app name>-users` is unique within a region, while IAM names such as the app's policy `sam-<app name>-app-policy` are unique across all regions of the account, and S3 bucket names are unique worldwide.
+When you deploy several web apps, give each one a different app name. Many resource names are made from the app name, and some AWS resources must be unique for the whole account or even globally. Reusing a name makes deployments in different stacks conflict. For example, the DynamoDB table `sam-<app name>.users` is unique within a region, while IAM names such as the app's policy `sam-<app name>-app-policy` are unique across all regions of the account, and S3 bucket names are unique worldwide.
 
 Deleting a stack may also leave some resources behind. Typical leftovers are:
 

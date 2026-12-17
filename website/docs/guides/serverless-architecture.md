@@ -48,7 +48,7 @@ Users only ever talk to one address, the CloudFront URL. Pages and scripts come 
 
 ### DynamoDB: the data store
 
-[Amazon DynamoDB](https://aws.amazon.com/dynamodb/) is a managed NoSQL database. Your app starts with a users table (`sam-<app name>-users`), defined in `template.yaml` with a key (`id`) and two secondary indexes (`emailGSI`, `tokenGSI`) for looking users up by email or token.
+[Amazon DynamoDB](https://aws.amazon.com/dynamodb/) is a managed NoSQL database. Your app starts with a users table (`sam-<app name>.users`), defined in `template.yaml` with a key (`id`) and two secondary indexes (`emailGSI`, `tokenGSI`) for looking users up by email or token.
 
 - **Nothing to run.** There is no database server to size, patch or restart, and no connection pool. The function calls the DynamoDB API over HTTPS with its IAM permissions.
 - **No schema migrations.** Only the key and index attributes are declared. Every other field is just stored with the item, so adding a field is a code change: start writing it. There are no `ALTER TABLE` scripts or migration steps to run on release day.

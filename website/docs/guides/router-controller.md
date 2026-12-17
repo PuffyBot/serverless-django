@@ -94,7 +94,7 @@ A model class describes one DynamoDB table. The base class `Model` gives every m
 
 ```python
 class UserModel(Model):
-    TableName = 'sam-myapp-users'
+    TableName = 'sam-myapp.users'
     GSIs = {'emailGSI': 'email', 'tokenGSI': 'token'}      # secondary indexes
     Fields = [
         ('id', 'str'),                                      # the first field is the table key

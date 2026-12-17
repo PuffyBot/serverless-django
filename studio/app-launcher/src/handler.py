@@ -218,8 +218,9 @@ def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
     """The permissions of the dev box: deploy and run the app called `name`, nothing else of the account's.
 
     Names follow how CloudFormation names things: the stack is `name`, and what it makes starts with `name-`
-    (functions, roles, policies, buckets) or is chosen by the template (`name-users` tables). Using `name-` and not
-    just `name` keeps `sam-a` from reaching `sam-ab`. An app called `sam-a-b` is still inside `sam-a`'s `sam-a-`."""
+    (functions, roles, policies, buckets) or is chosen by the template (`name.users` tables). Using `name-` and not
+    just `name` keeps `sam-a` from reaching `sam-ab`. An app called `sam-a-b` is still inside `sam-a`'s `sam-a-`,
+    but not its tables: app names have no `.`, so `sam-a.*` cannot match `sam-a-b.users`."""
     cfn = f'arn:aws:cloudformation:{region}:{account}'
     iam = f'arn:aws:iam::{account}'
     sam_bucket = 'arn:aws:s3:::aws-sam-cli-managed-default-*'
@@ -265,8 +266,8 @@ def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
                     # and the data, because the box runs the app against these tables
                     'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem',
                     'dynamodb:Query', 'dynamodb:Scan', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem'],
-         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}-*',
-                      f'arn:aws:dynamodb:{region}:{account}:table/{name}-*/index/*']},
+         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
+                      f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
         *_role_statements(iam, name, app_boundary_arn),
         {'Sid': 'AppPolicies', 'Effect': 'Allow',
          'Action': POLICY_ACTIONS,
@@ -302,8 +303,8 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
     sam_bucket = 'arn:aws:s3:::aws-sam-cli-managed-default-*'
     statements = [
         {'Sid': 'Tables', 'Effect': 'Allow', 'Action': 'dynamodb:*',
-         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}-*',
-                      f'arn:aws:dynamodb:{region}:{account}:table/{name}-*/index/*']},
+         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
+                      f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
         {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*',
          'Resource': [f'arn:aws:s3:::{name}-*', f'arn:aws:s3:::{name}-*/*']},
         {'Sid': 'RepoList', 'Effect': 'Allow', 'Action': 's3:ListBucket', 'Resource': f'arn:aws:s3:::{bucket}',
@@ -355,8 +356,8 @@ def _lambda_boundary(account, region, name):
     reach another app's data. There is no IAM, STS, CloudFormation, EC2 or other Lambda here."""
     return {'Version': '2012-10-17', 'Statement': [
         {'Sid': 'Tables', 'Effect': 'Allow', 'Action': 'dynamodb:*',
-         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}-*',
-                      f'arn:aws:dynamodb:{region}:{account}:table/{name}-*/index/*']},
+         'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
+                      f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
         {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*',
          'Resource': [f'arn:aws:s3:::{name}-*', f'arn:aws:s3:::{name}-*/*']},
         {'Sid': 'Email', 'Effect': 'Allow', 'Action': ['ses:SendEmail', 'ses:SendRawEmail'], 'Resource': '*'},
