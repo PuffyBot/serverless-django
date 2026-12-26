@@ -102,8 +102,14 @@ export default {
   },
   methods: {
     signout () {
-      this.$store.commit('user/reset')
-      this.$router.push('/')
+      // Sign out on the server too (the token then stops working in every session), and locally even if that
+      // call fails, so the user is never stuck signed in.
+      var done = () => {
+        this.$store.commit('user/reset')
+        delete Vue.http.headers.common['Authorization']
+        this.$router.push('/')
+      }
+      this.$http.post(this.server + '/api/user/sign-out', {}).then(done, done)
     },
     verifyToken () {
       var message = {

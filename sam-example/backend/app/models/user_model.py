@@ -43,7 +43,21 @@ class UserModel(Model):
             return False
         return int(time.time()) - self.tokenUsedAt > 24 * 60 * 60
 
-    def update_token(self):
+    def create_or_update_token(self):
+        """Keep a token that has not expired (and mark it used now), or else make a new one. Returns the token."""
+        # token_expired() is False when tokenUsedAt is unset, so a user who never had a token needs the check too.
+        if self.token and not self.token_expired():
+            self.update_token_used_at()
+            return self.token
+        return self._set_new_token()
+
+    def revoke_token(self):
+        """Sign the user out of every session: the token is shared by all of them, so replace it with a new one
+        that no session holds. (It is not removed: `token` is the key of tokenGSI, so it must stay a string.)
+        The next login gets this new token."""
+        self._set_new_token()
+
+    def _set_new_token(self):
         new_token = secrets.token_urlsafe(64)
         timestamp = int(time.time())
         updates = {

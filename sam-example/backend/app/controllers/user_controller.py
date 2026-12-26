@@ -10,8 +10,14 @@ def auth_user(req):
     if not isinstance(email, str) or not email or not isinstance(password, str) or not password:
         raise MyError('email and password are required', 400)
     user = UserModel.auth_user(email, password)
-    user.update_token()
+    user.create_or_update_token()
     return user.to_json_with_token()
+
+@user_required
+def sign_out(req):
+    # Server-side sign-out: the token stops working in every session of this user.
+    req.user.revoke_token()
+    return {'ok': True}
 
 @user_required
 def verify_token(req):
