@@ -52,6 +52,9 @@ def handle(event, context):
         router = MyRouter([
             ('POST', '/api/user/auth-user', user_controller.auth_user),
             ('POST', '/api/user/verify-token', user_controller.verify_token),
+            ('GET', '/api/user/get-avatar-url', user_controller.get_avatar_url),
+            ('POST', '/api/user/get-avatar-for-upload', user_controller.get_avatar_for_upload),
+            ('POST', '/api/user/set-avatar', user_controller.set_avatar),
         ])
         router.add_handlers(admin_controller.AdminRoutes)
         return router.route(req)

@@ -27,10 +27,10 @@ SOURCE_NAME = 'sam-example'
 DEFAULT_REGION = 'us-west-2'
 # The dev box AMI of each region (an AMI exists in one region only).
 DEV_BOX_AMI_IDS = {
-    'us-west-1': 'ami-011e9bb9b3f72911b',
-    'us-west-2': 'ami-0d36e3b3bcaacca44',
-    'us-east-1': 'ami-0409adfd73411a8e7',
-    'us-east-2': 'ami-0a274e19a7c1eef9d',
+    'us-west-1': 'ami-0a578234a53d4890b',
+    'us-west-2': 'ami-05b9f5d8f11c6a9e7',
+    'us-east-1': 'ami-01514a1dd7afcbf2c',
+    'us-east-2': 'ami-0dd6555faca276e97',
 }
 APP_NAME_RE = re.compile(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
 BOUNDARY_NAME_RE = re.compile(r'^[A-Za-z0-9+=,.@_-]{1,128}$')               # an IAM policy name (no path)
@@ -169,8 +169,8 @@ def set_permissions_boundary(root, boundary):
 
 def customize(root, name, region, boundary=None):
     app = f'sam-{name}'
-    # 1. template.yaml: the description, its comment and the table name
-    replace_text(root, 'template.yaml', SOURCE_NAME, app, expected=3)
+    # 1. template.yaml: the description, its comment and the table names
+    replace_text(root, 'template.yaml', SOURCE_NAME, app, expected=4)
     # The app may read its git remote's objects under <repo>/..., and the repo is named after the app folder
     # (git-push-s3.py uses the folder name), so the S3 permission must use the new name too.
     # With a boundary the template has no such permission (it is removed below), so there is nothing to rename.
@@ -185,6 +185,9 @@ def customize(root, name, region, boundary=None):
     # 3. deploy-frontend.sh
     replace_text(root, 'deploy-frontend.sh', f'-{SOURCE_NAME}', f'-{app}', expected=1)
     replace_text(root, 'deploy-frontend.sh', f'-{DEFAULT_REGION}', f'-{region}', expected=1)
+    # 3b. local-backend.sh: the same defaults
+    replace_text(root, 'local-backend.sh', f'-{SOURCE_NAME}', f'-{app}', expected=1)
+    replace_text(root, 'local-backend.sh', f'-{DEFAULT_REGION}', f'-{region}', expected=1)
     # 4./5. frontend package name
     replace_text(root, 'frontend/package.json', f'{SOURCE_NAME}-frontend', f'{app}-frontend')
     replace_text(root, 'frontend/package-lock.json', f'{SOURCE_NAME}-frontend', f'{app}-frontend')
@@ -195,6 +198,8 @@ def customize(root, name, region, boundary=None):
     # 8. DynamoDB table name
     replace_text(root, 'backend/app/models/user_model.py', f"TableName = '{SOURCE_NAME}.users'",
                  f"TableName = '{app}.users'", expected=1)
+    replace_text(root, 'backend/app/models/s3_file_model.py', f"TableName = '{SOURCE_NAME}.s3-files'",
+                 f"TableName = '{app}.s3-files'", expected=1)
     # 9. DynamoDB region
     replace_text(root, 'backend/app/services/dynamo_service.py', f"region='{DEFAULT_REGION}'",
                  f"region='{region}'", expected=4)

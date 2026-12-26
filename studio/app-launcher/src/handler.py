@@ -214,13 +214,22 @@ def _role_statements(iam, name, app_boundary_arn):
     ]
 
 
+def _app_bucket_arns(name):
+    """The S3 buckets of the app called `name`, and their objects: any bucket named `name.*`, and the frontend
+    bucket, `name-frontend-bucket-` and exactly 12 more characters (the stack id's last 12 hex digits). App names
+    have no '.', and the exact length keeps `sam-a` from reaching the frontend bucket of `sam-a-b`."""
+    buckets = [f'arn:aws:s3:::{name}.*', f'arn:aws:s3:::{name}-frontend-bucket-????????????']
+    return buckets + [b + '/*' for b in buckets]
+
+
 def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
     """The permissions of the dev box: deploy and run the app called `name`, nothing else of the account's.
 
     Names follow how CloudFormation names things: the stack is `name`, and what it makes starts with `name-`
-    (functions, roles, policies, buckets) or is chosen by the template (`name.users` tables). Using `name-` and not
-    just `name` keeps `sam-a` from reaching `sam-ab`. An app called `sam-a-b` is still inside `sam-a`'s `sam-a-`,
-    but not its tables: app names have no `.`, so `sam-a.*` cannot match `sam-a-b.users`."""
+    (functions, roles, policies) or is chosen by the template (`name.users` tables, and the buckets in
+    _app_bucket_arns). Using `name-` and not just `name` keeps `sam-a` from reaching `sam-ab`. An app called
+    `sam-a-b` is still inside `sam-a`'s `sam-a-`, but not its tables or buckets: app names have no `.`, so
+    `sam-a.*` cannot match `sam-a-b.users`."""
     cfn = f'arn:aws:cloudformation:{region}:{account}'
     iam = f'arn:aws:iam::{account}'
     sam_bucket = 'arn:aws:s3:::aws-sam-cli-managed-default-*'
@@ -248,8 +257,7 @@ def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
          'Action': SAM_UPLOAD_ACTIONS,
          'Resource': f'{sam_bucket}/{name}/*'},
         # -- what the stack creates
-        {'Sid': 'AppBuckets', 'Effect': 'Allow', 'Action': 's3:*',
-         'Resource': [f'arn:aws:s3:::{name}-*', f'arn:aws:s3:::{name}-*/*']},
+        {'Sid': 'AppBuckets', 'Effect': 'Allow', 'Action': 's3:*', 'Resource': _app_bucket_arns(name)},
         {'Sid': 'AppFunctions', 'Effect': 'Allow', 'Action': 'lambda:*',
          'Resource': f'arn:aws:lambda:{region}:{account}:function:{name}-*'},
         {'Sid': 'AppApi', 'Effect': 'Allow', 'Action': 'apigateway:*',
@@ -305,8 +313,7 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
         {'Sid': 'Tables', 'Effect': 'Allow', 'Action': 'dynamodb:*',
          'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
                       f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
-        {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*',
-         'Resource': [f'arn:aws:s3:::{name}-*', f'arn:aws:s3:::{name}-*/*']},
+        {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*', 'Resource': _app_bucket_arns(name)},
         {'Sid': 'RepoList', 'Effect': 'Allow', 'Action': 's3:ListBucket', 'Resource': f'arn:aws:s3:::{bucket}',
          'Condition': {'StringLike': {'s3:prefix': [repo, f'{repo}/*']}}},
         {'Sid': 'RepoObjects', 'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
@@ -352,14 +359,13 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
 def _lambda_boundary(account, region, name):
     """The permissions boundary of the roles of the app the box deploys (the Lambda's): the most the app can
     ever do, whatever its template gives its roles. Only DynamoDB, S3, SES, CloudFront and Bedrock, and its own
-    logs. DynamoDB tables, S3 buckets and log groups are limited to the app's names (`name-*`), so the app cannot
-    reach another app's data. There is no IAM, STS, CloudFormation, EC2 or other Lambda here."""
+    logs. DynamoDB tables (`name.*`), S3 buckets (_app_bucket_arns) and log groups (`name-*`) are limited to the
+    app's names, so the app cannot reach another app's data. There is no IAM, STS, CloudFormation, EC2 or other Lambda here."""
     return {'Version': '2012-10-17', 'Statement': [
         {'Sid': 'Tables', 'Effect': 'Allow', 'Action': 'dynamodb:*',
          'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
                       f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
-        {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*',
-         'Resource': [f'arn:aws:s3:::{name}-*', f'arn:aws:s3:::{name}-*/*']},
+        {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*', 'Resource': _app_bucket_arns(name)},
         {'Sid': 'Email', 'Effect': 'Allow', 'Action': ['ses:SendEmail', 'ses:SendRawEmail'], 'Resource': '*'},
         {'Sid': 'Bedrock', 'Effect': 'Allow', 'Action': BEDROCK_ACTIONS,
          'Resource': [f'arn:aws:bedrock:*:{account}:inference-profile/*', 'arn:aws:bedrock:*::foundation-model/anthropic.*']},

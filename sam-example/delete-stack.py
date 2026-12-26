@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Delete this app's CloudFormation stack, including its frontend bucket.
+"""Delete this app's CloudFormation stack, including its S3 buckets.
 
-`sam delete` cannot remove the frontend S3 bucket while it still holds the built
-frontend files, so this script:
+`sam delete` cannot remove an S3 bucket that still holds files: the frontend bucket (the built frontend) and
+the S3 files bucket (what users uploaded, such as avatars). So this script:
 
-1. finds the bucket in the stack's FrontendBucketName output,
-2. empties it,
+1. finds the buckets in the stack's FrontendBucketName and S3FilesBucketName outputs,
+2. empties them,
 3. runs `sam delete` to delete the stack (and SAM's uploaded deployment files), and
 4. if this folder is a git repository with an S3 remote (s3:// or s3+zip://), deletes that repo from the
    S3 bucket (everything under s3://<bucket>/<repo>/), but only after the stack was deleted. Your local
    repository is not touched. An app that lives inside a larger git repository is left alone.
 
 The stack name and region come from samconfig.toml in this folder, and can be overridden.
-Deleting the stack is permanent: it also deletes the app's DynamoDB tables and all their data.
+Deleting the stack is permanent: it also deletes the app's DynamoDB tables and all their data, and the
+files users uploaded.
 
 Needs: the AWS CLI and the SAM CLI, with credentials for the account the app is deployed in
 (and for the account of the S3 git bucket, if it is another one: use --profile).
@@ -31,7 +32,8 @@ try:
 except ModuleNotFoundError:
     tomllib = None
 
-OUTPUT_KEY = 'FrontendBucketName'
+# The stack outputs that name the buckets to empty before deleting the stack, and what each holds.
+BUCKET_OUTPUTS = [('FrontendBucketName', 'frontend'), ('S3FilesBucketName', 'uploaded files')]
 BUCKET_RE = re.compile(r'^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$')
 
 
@@ -113,6 +115,22 @@ def count_objects(aws, bucket, prefix):
     fail(f'Could not list s3://{bucket}/{prefix}/:\n{result.stderr.strip()}')
 
 
+def empty_bucket(aws, bucket):
+    """Delete every file in the bucket. A bucket that is already gone counts as empty."""
+    print(f'\nEmptying s3://{bucket} ...')
+    result = aws.run(['s3', 'rm', f's3://{bucket}', '--recursive', '--only-show-errors'], check=False)
+    if result.returncode != 0:
+        if 'NoSuchBucket' in result.stderr:
+            print('The bucket no longer exists; nothing to empty.')
+            return
+        fail(f'Could not empty the bucket s3://{bucket}:\n{result.stderr.strip()}')
+    left = aws.run(['s3api', 'list-objects-v2', '--bucket', bucket, '--max-items', '1',
+                    '--query', 'length(Contents || `[]`)', '--output', 'text'], check=False)
+    if left.returncode == 0 and left.stdout.strip() not in ('0', ''):
+        fail(f'The bucket still has files after emptying it (is versioning on?): s3://{bucket}')
+    print('Bucket is empty.')
+
+
 class Aws:
     def __init__(self, region, profile):
         self.base = ['--region', region] + (['--profile', profile] if profile else [])
@@ -127,7 +145,7 @@ class Aws:
 def main():
     script_dir = Path(__file__).resolve().parent
     config = read_samconfig(script_dir)
-    parser = argparse.ArgumentParser(description='Empty the frontend bucket, then delete the stack.')
+    parser = argparse.ArgumentParser(description="Empty the app's S3 buckets, then delete the stack.")
     parser.add_argument('--stack-name', default=config.get('stack_name'))
     parser.add_argument('--region', default=config.get('region'))
     parser.add_argument('--profile', default=None, help='AWS profile to use')
@@ -143,19 +161,22 @@ def main():
 
     account = aws.run(['sts', 'get-caller-identity', '--query', 'Account', '--output', 'text']).stdout.strip()
 
-    # 1. Find the frontend bucket in the stack outputs.
-    query = ("Stacks[0].[StackStatus, "
-             f"Outputs[?OutputKey=='{OUTPUT_KEY}'].OutputValue | [0]]")
+    # 1. Find the buckets in the stack outputs.
+    query = ('Stacks[0].[StackStatus, '
+             + ', '.join(f"Outputs[?OutputKey=='{key}'].OutputValue | [0]" for key, _ in BUCKET_OUTPUTS) + ']')
     result = aws.run(['cloudformation', 'describe-stacks', '--stack-name', args.stack_name,
                       '--query', query, '--output', 'text'], check=False)
     if result.returncode != 0:
         if 'does not exist' in result.stderr:
             fail(f'The stack "{args.stack_name}" was not found in {args.region} (account {account}).')
         fail(f'Could not read stack "{args.stack_name}":\n{result.stderr.strip()}')
-    status, _, bucket = result.stdout.strip().partition('\t')
-    bucket = '' if bucket in ('None', 'null') else bucket
-    if bucket and not BUCKET_RE.match(bucket):
-        fail(f'The {OUTPUT_KEY} output "{bucket}" is not a valid bucket name; refusing to continue.')
+    status, *values = result.stdout.strip().split('\t')
+    buckets = []   # (output key, what it holds, bucket name or '' when the stack has no such output)
+    for (key, what), bucket in zip(BUCKET_OUTPUTS, values + [''] * len(BUCKET_OUTPUTS)):
+        bucket = '' if bucket in ('None', 'null') else bucket
+        if bucket and not BUCKET_RE.match(bucket):
+            fail(f'The {key} output "{bucket}" is not a valid bucket name; refusing to continue.')
+        buckets.append((key, what, bucket))
 
     repos, repo_note = find_s3_repos(script_dir)
     s3_repos = []   # (repo, aws client for its account, number of files in it)
@@ -166,15 +187,16 @@ def main():
     print(f'Account:  {account}')
     print(f'Region:   {args.region}')
     print(f'Stack:    {args.stack_name}  ({status})')
-    print(f'Bucket:   {bucket or "(none found in the stack outputs)"}')
+    for key, what, bucket in buckets:
+        print(f'Bucket:   {bucket or f"(no {key} in the stack outputs)"}  ({what})')
     for repo, _, count in s3_repos:
         print(f"S3 repo:  s3://{repo['bucket']}/{repo['prefix']}/  ({count} files)")
     if repo_note:
         print(f'Note:     {repo_note}')
     print()
-    print('This permanently deletes the stack and everything in it: the frontend files, the API,')
-    print('the DynamoDB tables and ALL the data in them. A dev box for this app, if you launched one,')
-    print('is not part of this stack; terminate it from the Dev Box page first.')
+    print('This permanently deletes the stack and everything in it: the frontend files, the files')
+    print('users uploaded, the API, the DynamoDB tables and ALL the data in them. A dev box for this')
+    print('app, if you launched one, is not part of this stack; terminate it from the Dev Box page first.')
     if s3_repos:
         print('The S3 repo listed above is deleted too, after the stack. Your local git repository stays.')
     if not args.yes:
@@ -182,23 +204,12 @@ def main():
         if answer != args.stack_name:
             fail('Cancelled.')
 
-    # 2. Empty the bucket.
-    if bucket:
-        print(f'\nEmptying s3://{bucket} ...')
-        result = aws.run(['s3', 'rm', f's3://{bucket}', '--recursive', '--only-show-errors'], check=False)
-        if result.returncode != 0:
-            if 'NoSuchBucket' in result.stderr:
-                print('The bucket no longer exists; nothing to empty.')
-            else:
-                fail(f'Could not empty the bucket:\n{result.stderr.strip()}')
+    # 2. Empty the buckets.
+    for key, what, bucket in buckets:
+        if bucket:
+            empty_bucket(aws, bucket)
         else:
-            left = aws.run(['s3api', 'list-objects-v2', '--bucket', bucket, '--max-items', '1',
-                            '--query', 'length(Contents || `[]`)', '--output', 'text'], check=False)
-            if left.returncode == 0 and left.stdout.strip() not in ('0', ''):
-                fail(f'The bucket still has files after emptying it (is versioning on?): s3://{bucket}')
-            print('Bucket is empty.')
-    else:
-        print('\nNo frontend bucket found in the stack outputs; skipping the emptying step.')
+            print(f'\nNo {key} in the stack outputs; skipping the {what} bucket.')
 
     # 3. Delete the stack.
     print(f'\nRunning: sam delete --stack-name {args.stack_name} --region {args.region}')
@@ -207,7 +218,7 @@ def main():
         sam += ['--profile', args.profile]
     code = subprocess.run(sam, cwd=script_dir).returncode
     if code != 0:
-        fail('`sam delete` failed. The bucket is already empty, so you can run this script again.')
+        fail('`sam delete` failed. The buckets are already empty, so you can run this script again.')
     print(f'\nDeleted {args.stack_name}.')
 
     # 4. Delete the repo from S3, last, so nothing irreversible happens before the stack is gone.

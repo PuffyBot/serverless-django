@@ -2,8 +2,11 @@ import bcrypt, uuid, secrets, string
 import time
 import html
 from .model import Model
+from .s3_file_model import S3FileModel
 from ..services import dynamo_service
 from ..errors import MyError
+
+AVATAR_MAX_SIZE = 5 * 1024 * 1024   # bytes
 
 
 class UserModel(Model):
@@ -25,6 +28,7 @@ class UserModel(Model):
         ('token', 'str', 'hidden'),
         ('tokenUsedAt', 'timestamp', 'auto'),
         ('devBox', 'obj'),
+        ('avatar', 'str'),
         ('createdAt', 'timestamp', 'auto-create'),
         ('updatedAt', 'timestamp', 'auto-update'),
     ]
@@ -59,6 +63,51 @@ class UserModel(Model):
         table = dynamo_service.get_table(UserModel.TableName)
         dynamo_service.update_item(table, 'id', self.id, {'tokenUsedAt': timestamp})
         self.tokenUsedAt = self.data['tokenUsedAt'] = timestamp
+
+    def to_json(self):
+        return {
+            'id': self.id,
+            'email': self.email,
+            'username': self.username,
+            'groups': self.groups,
+            'isAdmin': self.isAdmin,
+            'createdAt': self.createdAt,
+            'updatedAt': self.updatedAt,
+        }
+
+    def to_json_with_token(self):
+        data = self.to_json()
+        data['token'] = self.token
+        data['tokenUsedAt'] = self.tokenUsedAt
+        return data
+
+    def get_avatar(self):
+        """A presigned URL of the user's avatar, or '' when there is none (or it cannot be read)."""
+        if not self.avatar:
+            return ''
+        try:
+            avatar_file = S3FileModel.get(self.avatar)
+            return avatar_file.get_url() if avatar_file else ''
+        except Exception as e:
+            print('Avatar S3 error: ' + str(e))
+        return ''
+
+    def get_avatar_for_upload(self, filename):
+        """An upload URL for a new avatar: an image of at most AVATAR_MAX_SIZE. Upload to it, then call
+        set_avatar with the returned id."""
+        s3_item = S3FileModel.create_with_upload_url(filename, max_size=AVATAR_MAX_SIZE,
+                                                     content_type_prefix='image/', owner_id=self.id)
+        return s3_item.data
+
+    def set_avatar(self, file_id):
+        """Make an uploaded file the user's avatar: it must be one of the user's and be in S3 already."""
+        avatar_file = S3FileModel.get(file_id) if isinstance(file_id, str) and file_id else None
+        if not avatar_file or avatar_file.ownerId != self.id:
+            raise MyError('No such file', 404)
+        if not avatar_file.is_uploaded():
+            raise MyError('The file has not been uploaded', 400)
+        UserModel.update(self.id, {'avatar': file_id})
+        self.avatar = self.data['avatar'] = file_id
 
     @staticmethod
     def auth_user(email, password):

@@ -48,6 +48,70 @@ Resources:
           Projection:
             ProjectionType: "ALL"
 
+  S3FilesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: "sam-example.s3-files"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        -
+          AttributeName: "id"
+          AttributeType: "S"
+      KeySchema:
+        -
+          AttributeName: "id"
+          KeyType: "HASH"
+
+  # ---------- S3Files: private S3 bucket, accessed via presigned URLs ----------
+  S3FilesBucket:
+    Type: AWS::S3::Bucket
+    # Not retained: deleting the stack deletes the bucket, but CloudFormation can only delete an empty bucket,
+    # so `sam delete` fails while it holds files. delete-stack.py empties it first (it finds it by the
+    # S3FilesBucketName output).
+    Properties:
+      # <stack name>.s3-files-<random>. The random part is the last 12 hex digits of the stack's id, so it is
+      # fixed for the life of the stack, and MyAppPolicy and MyAppFunction build the same name the same way.
+      # The '.' keeps the app's buckets apart from another app's: stack names have no '.', so <stack>.* cannot
+      # match the buckets of an app called <stack>-more. A name with a '.' cannot use virtual-hosted HTTPS
+      # (<bucket>.s3.<region>.amazonaws.com), so boto3 signs its presigned URLs path-style
+      # (s3.<region>.amazonaws.com/<bucket>/...), which works the same for browsers.
+      # They cannot use !Ref here: the bucket's CORS needs Distribution, which needs the API, which needs the
+      # function and its role, so a !Ref back to the bucket would be a circular dependency.
+      BucketName: !Sub
+        - "${AWS::StackName}.s3-files-${Suffix}"
+        - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # Browsers upload/download directly with presigned URLs, which needs CORS.
+      # CORS only controls which pages may read responses; the presigned URL's
+      # signature is what authorizes the request.
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Sub "https://${Distribution.DomainName}"
+              - "https://*.sslip.io"     # Dev box server
+              - "http://localhost:5173"     # Vite dev server
+            AllowedMethods: [GET, HEAD, PUT, POST]
+            AllowedHeaders: ['*']
+            ExposedHeaders: [ETag]
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
   # The permissions the app's Lambda runs with, kept as a managed policy so other roles (the dev box's) can
   # reference it: when this stack updates the policy, every role it is attached to sees the change.
   MyAppPolicy:
@@ -76,6 +140,18 @@ Resources:
           Resource:
             - !GetAtt UsersTable.Arn
             - !Join [ '/',[!GetAtt UsersTable.Arn, index/*]]
+            - !GetAtt S3FilesTable.Arn
+            - !Join [ '/',[!GetAtt S3FilesTable.Arn, index/*]]
+        # S3Files: the presigned URLs (S3FileModel) carry the Lambda's own permissions, so it needs the same
+        # access the browser does: GetObject to download, PutObject to upload (presigned POST). The bucket name is
+        # built the same way as in S3FilesBucket, without !Ref (see there).
+        - Action:
+            - s3:GetObject
+            - s3:PutObject
+          Effect: Allow
+          Resource: !Sub
+            - "arn:aws:s3:::${AWS::StackName}.s3-files-${Suffix}/*"
+            - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
         - Action:
             - ses:SendEmail
             - ses:SendRawEmail
@@ -158,11 +234,23 @@ Resources:
             Method: options
       Role:
         !GetAtt MyAppFunctionRole.Arn
+      Environment:
+        Variables:
+          # The S3FilesBucket name, built the same way as there (no !Ref: see S3FilesBucket)
+          S3_FILES_BUCKET: !Sub
+            - "${AWS::StackName}.s3-files-${Suffix}"
+            - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
 
   # ---------- Frontend: private S3 bucket served via CloudFront ----------
   FrontendBucket:
     Type: AWS::S3::Bucket
     Properties:
+      # <stack name>-frontend-bucket-<random>, the random part made as for S3FilesBucket. It keeps a '-' (not a
+      # '.') because CloudFront reaches it at <bucket>.s3.<region>.amazonaws.com. A studio app's permissions
+      # boundaries allow exactly this name: <stack>-frontend-bucket- and then 12 characters.
+      BucketName: !Sub
+        - "${AWS::StackName}-frontend-bucket-${Suffix}"
+        - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -280,6 +368,9 @@ Outputs:
   FrontendBucketName:
     Description: "S3 bucket holding the built frontend (upload frontend/dist here)"
     Value: !Ref FrontendBucket
+  S3FilesBucketName:
+    Description: "S3 bucket holding the files users upload (avatars); delete-stack.py empties it"
+    Value: !Ref S3FilesBucket
   DistributionId:
     Description: "CloudFront distribution ID (for cache invalidations)"
     Value: !Ref Distribution
