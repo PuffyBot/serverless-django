@@ -222,6 +222,18 @@ def _app_bucket_arns(name):
     return buckets + [b + '/*' for b in buckets]
 
 
+def _app_parameter_arns(region, account, name):
+    """The app's SSM parameters, which hold its settings: /`name`/<NAME>. (In an ARN the name's leading '/' is
+    dropped.) App names have no '/', so `/sam-a/*` cannot match `/sam-a-b/...`."""
+    return f'arn:aws:ssm:{region}:{account}:parameter/{name}/*'
+
+
+# What CloudFormation calls to create, update and delete an AWS::SSM::Parameter, and what the app reads with.
+PARAMETER_DEPLOY_ACTIONS = ['ssm:PutParameter', 'ssm:DeleteParameter', 'ssm:GetParameter', 'ssm:GetParameters',
+                            'ssm:AddTagsToResource', 'ssm:RemoveTagsFromResource', 'ssm:ListTagsForResource']
+PARAMETER_READ_ACTIONS = ['ssm:GetParameter', 'ssm:GetParameters']
+
+
 def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
     """The permissions of the dev box: deploy and run the app called `name`, nothing else of the account's.
 
@@ -276,6 +288,9 @@ def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
                     'dynamodb:Query', 'dynamodb:Scan', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem'],
          'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
                       f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
+        # the app's settings: the stack creates them, and the box runs the app, which reads them
+        {'Sid': 'AppParameters', 'Effect': 'Allow', 'Action': PARAMETER_DEPLOY_ACTIONS,
+         'Resource': _app_parameter_arns(region, account, name)},
         *_role_statements(iam, name, app_boundary_arn),
         {'Sid': 'AppPolicies', 'Effect': 'Allow',
          'Action': POLICY_ACTIONS,
@@ -299,7 +314,7 @@ def _box_policy(account, region, name, repo, bucket, app_boundary_arn):
 def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
     """The permissions boundary of the dev box's role: the most the box can ever do, whatever its own policy says.
 
-    Only DynamoDB, S3, Lambda, SES, CloudFront and Bedrock, each limited to the app's own names:
+    Only DynamoDB, S3, SSM parameters, Lambda, SES, CloudFront and Bedrock, each limited to the app's own names:
     tables, buckets, functions, roles and policies called `name-*`, and the `repo` folder of the git bucket.
     On top of that, the plumbing a deploy cannot do without (CloudFormation for the app's stack, API Gateway for
     its API, IAM PassRole to Lambda) and the Session Manager agent. The box's policy is checked against this in
@@ -314,6 +329,8 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
          'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
                       f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
         {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*', 'Resource': _app_bucket_arns(name)},
+        {'Sid': 'Parameters', 'Effect': 'Allow', 'Action': PARAMETER_DEPLOY_ACTIONS,
+         'Resource': _app_parameter_arns(region, account, name)},
         {'Sid': 'RepoList', 'Effect': 'Allow', 'Action': 's3:ListBucket', 'Resource': f'arn:aws:s3:::{bucket}',
          'Condition': {'StringLike': {'s3:prefix': [repo, f'{repo}/*']}}},
         {'Sid': 'RepoObjects', 'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
@@ -342,6 +359,7 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
          'Resource': [f'arn:aws:apigateway:{region}::/restapis', f'arn:aws:apigateway:{region}::/restapis/*',
                       f'arn:aws:apigateway:{region}::/tags/*']},
         # -- what AmazonSSMManagedInstanceCore grants, minus ssm:GetParameter(s), which Session Manager does not need
+        #    (the box may read only the app's own parameters: 'Parameters' above)
         {'Sid': 'SessionManager', 'Effect': 'Allow', 'Resource': '*',
          'Action': ['ssm:DescribeAssociation', 'ssm:GetDeployablePatchSnapshotForInstance', 'ssm:GetDocument',
                     'ssm:DescribeDocument', 'ssm:GetManifest', 'ssm:ListAssociations',
@@ -358,14 +376,16 @@ def _box_boundary(account, region, name, repo, bucket, app_boundary_arn):
 
 def _lambda_boundary(account, region, name):
     """The permissions boundary of the roles of the app the box deploys (the Lambda's): the most the app can
-    ever do, whatever its template gives its roles. Only DynamoDB, S3, SES, CloudFront and Bedrock, and its own
-    logs. DynamoDB tables (`name.*`), S3 buckets (_app_bucket_arns) and log groups (`name-*`) are limited to the
-    app's names, so the app cannot reach another app's data. There is no IAM, STS, CloudFormation, EC2 or other Lambda here."""
+    ever do, whatever its template gives its roles. Only DynamoDB, S3, reading SSM parameters, SES, CloudFront and
+    Bedrock, and its own logs. DynamoDB tables (`name.*`), S3 buckets (_app_bucket_arns), parameters (`/name/*`)
+    and log groups (`name-*`) are limited to the app's names, so the app cannot reach another app's data. There is no IAM, STS, CloudFormation, EC2 or other Lambda here."""
     return {'Version': '2012-10-17', 'Statement': [
         {'Sid': 'Tables', 'Effect': 'Allow', 'Action': 'dynamodb:*',
          'Resource': [f'arn:aws:dynamodb:{region}:{account}:table/{name}.*',
                       f'arn:aws:dynamodb:{region}:{account}:table/{name}.*/index/*']},
         {'Sid': 'Buckets', 'Effect': 'Allow', 'Action': 's3:*', 'Resource': _app_bucket_arns(name)},
+        {'Sid': 'Parameters', 'Effect': 'Allow', 'Action': PARAMETER_READ_ACTIONS,
+         'Resource': _app_parameter_arns(region, account, name)},
         {'Sid': 'Email', 'Effect': 'Allow', 'Action': ['ses:SendEmail', 'ses:SendRawEmail'], 'Resource': '*'},
         {'Sid': 'Bedrock', 'Effect': 'Allow', 'Action': BEDROCK_ACTIONS,
          'Resource': [f'arn:aws:bedrock:*:{account}:inference-profile/*', 'arn:aws:bedrock:*::foundation-model/anthropic.*']},

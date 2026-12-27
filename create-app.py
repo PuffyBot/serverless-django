@@ -27,10 +27,10 @@ SOURCE_NAME = 'sam-example'
 DEFAULT_REGION = 'us-west-2'
 # The dev box AMI of each region (an AMI exists in one region only).
 DEV_BOX_AMI_IDS = {
-    'us-west-1': 'ami-0a578234a53d4890b',
-    'us-west-2': 'ami-05b9f5d8f11c6a9e7',
-    'us-east-1': 'ami-01514a1dd7afcbf2c',
-    'us-east-2': 'ami-0dd6555faca276e97',
+    'us-west-1': 'ami-011e9bb9b3f72911b',
+    'us-west-2': 'ami-0d36e3b3bcaacca44',
+    'us-east-1': 'ami-0409adfd73411a8e7',
+    'us-east-2': 'ami-0a274e19a7c1eef9d',
 }
 APP_NAME_RE = re.compile(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
 BOUNDARY_NAME_RE = re.compile(r'^[A-Za-z0-9+=,.@_-]{1,128}$')               # an IAM policy name (no path)
@@ -201,6 +201,11 @@ def customize(root, name, region, boundary=None):
     replace_text(root, 'backend/app/models/s3_file_model.py', f"TableName = '{SOURCE_NAME}.s3-files'",
                  f"TableName = '{app}.s3-files'", expected=1)
     # 9. DynamoDB region
+    # The SSM parameters holding the app's settings: /<app>/<NAME> (template.yaml names them after the stack)
+    replace_text(root, 'backend/app/services/config_service.py', f"PREFIX = '/{SOURCE_NAME}/'",
+                 f"PREFIX = '/{app}/'", expected=1)
+    replace_text(root, 'backend/app/services/config_service.py', f"REGION = '{DEFAULT_REGION}'",
+                 f"REGION = '{region}'", expected=1)
     replace_text(root, 'backend/app/services/dynamo_service.py', f"region='{DEFAULT_REGION}'",
                  f"region='{region}'", expected=4)
     # 10. admin controller

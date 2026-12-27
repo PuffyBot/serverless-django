@@ -70,13 +70,14 @@ Resources:
     # S3FilesBucketName output).
     Properties:
       # <stack name>.s3-files-<random>. The random part is the last 12 hex digits of the stack's id, so it is
-      # fixed for the life of the stack, and MyAppPolicy and MyAppFunction build the same name the same way.
+      # fixed for the life of the stack, and MyAppPolicy builds the same name the same way.
       # The '.' keeps the app's buckets apart from another app's: stack names have no '.', so <stack>.* cannot
       # match the buckets of an app called <stack>-more. A name with a '.' cannot use virtual-hosted HTTPS
       # (<bucket>.s3.<region>.amazonaws.com), so boto3 signs its presigned URLs path-style
       # (s3.<region>.amazonaws.com/<bucket>/...), which works the same for browsers.
-      # They cannot use !Ref here: the bucket's CORS needs Distribution, which needs the API, which needs the
-      # function and its role, so a !Ref back to the bucket would be a circular dependency.
+      # MyAppPolicy cannot use !Ref here: the bucket's CORS needs Distribution, which needs the API, which needs
+      # the function and its role, so a !Ref back to the bucket would be a circular dependency. (The function
+      # gets the name from the AppSettingsS3FilesBucket parameter, which can use !Ref.)
       BucketName: !Sub
         - "${AWS::StackName}.s3-files-${Suffix}"
         - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
@@ -152,6 +153,12 @@ Resources:
           Resource: !Sub
             - "arn:aws:s3:::${AWS::StackName}.s3-files-${Suffix}/*"
             - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+        # The app's settings (AppSettings*): only read, and only this stack's /<stack name>/ parameters.
+        - Action:
+            - ssm:GetParameter
+            - ssm:GetParameters
+          Effect: Allow
+          Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/*"
         - Action:
             - ses:SendEmail
             - ses:SendRawEmail
@@ -234,12 +241,37 @@ Resources:
             Method: options
       Role:
         !GetAtt MyAppFunctionRole.Arn
-      Environment:
-        Variables:
-          # The S3FilesBucket name, built the same way as there (no !Ref: see S3FilesBucket)
-          S3_FILES_BUCKET: !Sub
-            - "${AWS::StackName}.s3-files-${Suffix}"
-            - Suffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+      # No environment variables: the app's settings are SSM parameters (AppSettings* below).
+
+  # ---------- App settings: SSM parameters /<stack name>/<NAME>, read by backend/app/services/config_service.py ----------
+  # Not Lambda environment variables: APP_URL needs Distribution, which needs the API, which needs the function,
+  # so the function cannot refer to it. These depend on the function's resources, not the other way round.
+  # They can be changed in the console (Systems Manager > Parameter Store); a hand-made change stays until a
+  # deploy changes the value here. The function reads them all with one GetParameters call (MyAppPolicy).
+  AppSettingsS3FilesBucket:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/S3_FILES_BUCKET"
+      Type: String
+      Value: !Ref S3FilesBucket
+  AppSettingsAppUrl:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/APP_URL"
+      Type: String
+      Value: !Sub "https://${Distribution.DomainName}"
+  AppSettingsOpenSignUp:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/OPEN_SIGN_UP"
+      Type: String
+      Value: 'YES'
+  AppSettingsEmailSource:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/EMAIL_SOURCE"
+      Type: String
+      Value: 'Serverless Django <system@serverlessdjango.com>'
 
   # ---------- Frontend: private S3 bucket served via CloudFront ----------
   FrontendBucket:

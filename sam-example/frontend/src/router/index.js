@@ -7,6 +7,7 @@ import AdminTableItem from '../components/admin/AdminTableItem.vue'
 import CallAPIs from '../components/admin/CallAPIs.vue'
 import AdminChat from '../components/admin/AdminChat.vue'
 import DevBox from '../components/admin/DevBox.vue'
+import ResetPassword from '../components/user-form/ResetPassword.vue'
 
 Vue.use(VueRouter)
 
@@ -48,6 +49,11 @@ const router = new VueRouter({
       path: '/admin/dev-box',
       name: 'DevBox',
       component: DevBox
+    },
+    {
+      path: '/user/reset-password',
+      name: 'ResetPassword',
+      component: ResetPassword
     },
   ]
 })

@@ -53,6 +53,8 @@ def handle(event, context):
             ('POST', '/api/user/auth-user', user_controller.auth_user),
             ('POST', '/api/user/verify-token', user_controller.verify_token),
             ('POST', '/api/user/sign-out', user_controller.sign_out),
+            ('POST', '/api/user/forget-password', user_controller.forget_password),
+            ('POST', '/api/user/reset-password', user_controller.reset_password),
             ('GET', '/api/user/get-avatar-url', user_controller.get_avatar_url),
             ('POST', '/api/user/get-avatar-for-upload', user_controller.get_avatar_for_upload),
             ('POST', '/api/user/set-avatar', user_controller.set_avatar),

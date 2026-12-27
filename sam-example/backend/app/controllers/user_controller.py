@@ -1,5 +1,5 @@
 from ..my_http import MyError, user_required
-from ..models.user_model import UserModel
+from ..models.user_model import UserModel, INVALID_RESET_LINK
 
 
 def auth_user(req):
@@ -12,6 +12,34 @@ def auth_user(req):
     user = UserModel.auth_user(email, password)
     user.create_or_update_token()
     return user.to_json_with_token()
+
+def forget_password(req):
+    body = req.body if isinstance(req.body, dict) else {}
+    email = body.get('email')
+    if not isinstance(email, str) or not email.strip():
+        raise MyError('email is required', 400)
+    user = UserModel.get_by_email(email.strip())
+    # Answer the same whether or not the user exists, so this cannot be used to find out who has an account.
+    if user:
+        user.send_reset_password()
+    return {'ok': True}
+
+def reset_password(req):
+    # Body: {email, key, password}: the email and key from the reset-password link, and the new password.
+    body = req.body if isinstance(req.body, dict) else {}
+    email = body.get('email')
+    key = body.get('key')
+    password = body.get('password')
+    if not isinstance(email, str) or not email.strip() or not isinstance(key, str) or not key:
+        raise MyError(INVALID_RESET_LINK, 400)
+    if not isinstance(password, str) or len(password) < 8:
+        raise MyError('The password must be at least 8 characters', 400)
+    user = UserModel.get_by_email(email.strip())
+    # The same error for an unknown email as for a wrong key, so this cannot tell who has an account.
+    if not user:
+        raise MyError(INVALID_RESET_LINK, 400)
+    user.reset_password_with_key(key, password)
+    return {'ok': True}
 
 @user_required
 def sign_out(req):
