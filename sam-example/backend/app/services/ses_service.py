@@ -1,9 +1,9 @@
 import logging
-import os
 import boto3
 from . import config_service
-
-AWS_REGION = os.environ.get('AWS_REGION')       
+# The app's region (config_service), where its sender identity is verified; not AWS_REGION, which sam local
+# sets to us-east-1 when it is run without --region.
+from .config_service import REGION
 
 CHARSET = "UTF-8"
 
@@ -12,7 +12,7 @@ def send_email(recipents, subject, body_text, body_html):
     if not sender:
         logging.warning("No EMAIL_SOURCE set.")
         return
-    client = boto3.client('ses', region_name=AWS_REGION)
+    client = boto3.client('ses', region_name=REGION)
     client.send_email(
         Destination={
             'ToAddresses': recipents,

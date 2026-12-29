@@ -6,7 +6,7 @@ read and changed in the console (Systems Manager > Parameter Store) or with `aws
 `put-parameter --overwrite`; a value changed by hand stays until a deploy changes it in the template.
 
 Values are cached for CACHE_SECONDS in each Lambda instance, so a change shows within that time.
-An environment variable of the same name overrides the parameter (for example in .env.json on a dev box)."""
+An environment variable of the same name overrides the parameter (for example with sam local --env-vars)."""
 import logging
 import os
 import time
@@ -14,7 +14,7 @@ import boto3
 from ..errors import MyError
 
 PREFIX = '/sam-example/'   # create-app.py sets the app's name here; the template uses /<stack name>/
-REGION = 'us-west-2'       # create-app.py sets the app's region here, as in dynamo_service
+REGION = 'us-west-2'       # create-app.py sets the app's region here; also used by s3_service and ses_service
 NAMES = ['S3_FILES_BUCKET', 'APP_URL', 'OPEN_SIGN_UP', 'EMAIL_SOURCE']   # at most 10 (one GetParameters call)
 CACHE_SECONDS = 300
 

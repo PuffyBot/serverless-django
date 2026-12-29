@@ -1,13 +1,14 @@
 import logging
-import os
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from ..errors import MyError
+from .config_service import REGION
 
 # Presigned URLs must use the bucket's regional endpoint and Signature Version 4: the default client signs with
 # the global endpoint (which can redirect requests to a new bucket outside us-east-1, and a redirect fails CORS)
-# and Signature Version 2 (which buckets made after June 2020 refuse). AWS_REGION is set in Lambda and sam local.
+# and Signature Version 2 (which buckets made after June 2020 refuse). REGION is the app's region (config_service):
+# not AWS_REGION, which sam local sets to us-east-1 when it is run without --region.
 # For a bucket name with a '.' (such as <stack>.s3-files-...), boto3 uses path-style URLs on its own, since
 # virtual-hosted HTTPS cannot work for it.
 S3_CONFIG = Config(signature_version='s3v4', s3={'addressing_style': 'virtual'})
@@ -23,14 +24,14 @@ def get_s3_client(role=None):
 
         s3_client = boto3.client(
             's3',
-            region_name=os.environ.get('AWS_REGION'),
+            region_name=REGION,
             config=S3_CONFIG,
             aws_access_key_id=ACCESS_KEY,
             aws_secret_access_key=SECRET_KEY,
             aws_session_token=SESSION_TOKEN,
         )
     else:
-        s3_client = boto3.client('s3', region_name=os.environ.get('AWS_REGION'), config=S3_CONFIG)
+        s3_client = boto3.client('s3', region_name=REGION, config=S3_CONFIG)
     return s3_client
 
 def create_presigned_post(bucket_name, object_name,

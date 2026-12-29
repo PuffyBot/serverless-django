@@ -185,9 +185,6 @@ def customize(root, name, region, boundary=None):
     # 3. deploy-frontend.sh
     replace_text(root, 'deploy-frontend.sh', f'-{SOURCE_NAME}', f'-{app}', expected=1)
     replace_text(root, 'deploy-frontend.sh', f'-{DEFAULT_REGION}', f'-{region}', expected=1)
-    # 3b. local-backend.sh: the same defaults
-    replace_text(root, 'local-backend.sh', f'-{SOURCE_NAME}', f'-{app}', expected=1)
-    replace_text(root, 'local-backend.sh', f'-{DEFAULT_REGION}', f'-{region}', expected=1)
     # 4./5. frontend package name
     replace_text(root, 'frontend/package.json', f'{SOURCE_NAME}-frontend', f'{app}-frontend')
     replace_text(root, 'frontend/package-lock.json', f'{SOURCE_NAME}-frontend', f'{app}-frontend')

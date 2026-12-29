@@ -205,10 +205,9 @@ async def exec_capture(argv, cwd, timeout=COMMAND_TIMEOUT):
 DEV_SERVERS = {
     "frontend": {"cwd": FRONTEND, "pre": [], "port": 5173,
                  "cmd": ["npm", "run", "dev", "--", "--port", "5173", "--strictPort"]},
-    # local-backend.sh writes .env.json from the deployed function's environment variables (sam local cannot
-    # work out S3_FILES_BUCKET by itself), then runs `sam local start-api --port 3000 --env-vars .env.json`.
+    # The backend reads its settings from SSM (config_service), so sam local needs no --env-vars.
     "backend": {"cwd": ROOT, "pre": [["sam", "build"]], "port": 3000,
-                "cmd": ["./local-backend.sh"]},
+                "cmd": ["sam", "local", "start-api", "--port", "3000"]},
 }
 dev_procs = {}
 dev_logs = {name: collections.deque(maxlen=300) for name in DEV_SERVERS}
