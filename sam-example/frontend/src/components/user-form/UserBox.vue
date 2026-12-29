@@ -39,6 +39,44 @@
             <div class="control">
               <button class="button is-link is-light" @click="mode='forgetPassword'">Forget password</button>
             </div>
+            <div class="control" v-if="allowSignUp">
+              <button class="button is-link is-light" @click="mode='signUp'">Sign up</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="mode == 'signUp'">
+      <h1 class="title is-5">Sign up</h1>
+      <h2 class="subtitle is-6 mt-2">
+        Please fill in your email to sign up a new user.
+      </h2>
+
+      <div class="field">
+        <label class="label">Email</label>
+        <div class="control has-icons-left has-icons-right">
+          <input class="input" placeholder="Email" v-model="email">
+          <span class="icon is-small is-left">
+            <i class="fas fa-envelope"></i>
+          </span>
+        </div>
+        <p class="help is-info">System will send you an email to finish the sign up process.</p>
+      </div>
+
+      <div class="columns mt-5">
+        <div class="column is-narrow">
+          <div class="field is-grouped">
+            <div class="control">
+              <button class="button is-link" :disabled="!emailValid" :class="{'is-loading': waiting}" @click="signUp">Sign up</button>
+            </div>
+          </div>
+        </div>
+        <div class="column">
+          <div class="field is-grouped is-grouped-right">
+            <div class="control">
+              <button class="button is-link is-light" @click="mode='signIn'">Back to sign-in page</button>
+            </div>
           </div>
         </div>
       </div>
@@ -168,6 +206,9 @@ export default {
     server () {
       return this.$store.state.config.server
     },
+    allowSignUp () {
+      return this.$store.state.config.allowSignUp
+    },
     emailValid () {
       var re = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
       return re.test(this.email.trim().toLowerCase())
@@ -256,6 +297,27 @@ export default {
       }, err => {
         // Errors come back as {err: message}, e.g. when the link has expired or was already used
         this.error = (err.body && err.body.err) || 'Failed to set the new password! The link may have expired.'
+        this.waiting = false
+      })
+    },
+    signUp () {
+      if (this.waiting || !this.emailValid || !this.allowSignUp) {
+        return
+      }
+      this.waiting = true
+      this.error = ''
+      this.success = ''
+      // Lowercase as signin does, so the account is the one the user signs in to.
+      this.email = this.email.trim().toLowerCase()
+      this.$http.post(this.server + '/api/user/sign-up', {email: this.email}).then(resp => {
+        // The backend answers the same for a new email and one that already has an account (it then sends a
+        // reset-password link), so say it the same way.
+        this.success = 'Please check your email (' + this.email + ', and the spam folder) for a link to set ' +
+          'your password and finish signing up.'
+        this.waiting = false
+      }, err => {
+        // Errors come back as {err: message}, e.g. 403 when sign-up has been closed
+        this.error = (err.body && err.body.err) || 'Failed to sign up!'
         this.waiting = false
       })
     },

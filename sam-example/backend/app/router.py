@@ -58,6 +58,7 @@ def handle(event, context):
             ('POST', '/api/user/create-user', user_controller.create_user),
             ('POST', '/api/user/create-and-invite-user', user_controller.create_and_invite_user),
             ('POST', '/api/user/send-invite', user_controller.send_invite),
+            ('POST', '/api/user/sign-up', user_controller.sign_up),
             ('GET', '/api/user/get-avatar-url', user_controller.get_avatar_url),
             ('POST', '/api/user/get-avatar-for-upload', user_controller.get_avatar_for_upload),
             ('POST', '/api/user/set-avatar', user_controller.set_avatar),

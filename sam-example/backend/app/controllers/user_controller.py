@@ -1,6 +1,7 @@
 import re
 import secrets
 from ..my_http import MyError, user_required, admin_required
+from ..services import config_service
 from ..models.user_model import UserModel, INVALID_RESET_LINK
 
 
@@ -44,6 +45,35 @@ def reset_password(req):
     return {'ok': True}
 
 EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+def sign_up(req):
+    # Body: {email}. Only when the OPEN_SIGN_UP setting is YES. Creates a user (username from the email, not an
+    # admin, no groups) with a random password, and emails a link (valid 3 days) to set their own.
+    # The answer is the same whether or not the email already has an account, so this cannot be used to find
+    # out who has one: for an existing account, the email is a reset-password link instead (no new user).
+    if config_service.get('OPEN_SIGN_UP') != 'YES':
+        raise MyError('Sign up is not open', 403)
+    body = req.body if isinstance(req.body, dict) else {}
+    email = body.get('email')
+    if not isinstance(email, str) or not EMAIL_PATTERN.match(email.strip()):
+        raise MyError('A valid email is required', 400)
+    email = email.strip().lower()
+    try:
+        user = UserModel.get_by_email(email)
+        if user:
+            user.send_reset_password()
+        else:
+            # Only the email from the request: nothing else (such as isAdmin or groups) is taken from it.
+            user = _create_user_from_body({'email': email})
+            user.send_reset_password(invite=True)
+    except MyError as e:
+        if e.code == 400:
+            raise
+        print('Sign up failed for an email: %s' % e.message)   # e.g. 409 from a sign-up at the same moment
+    except Exception as e:
+        # The user can still finish with forget-password; do not tell this caller more than anyone else.
+        print('Sign up email failed: %r' % e)
+    return {'ok': True}
 
 def _create_user_from_body(body):
     """Create a user from an admin's {email, username?, groups?, isAdmin?}, with a random password that no one

@@ -11,6 +11,7 @@ export const state = {
   adminPrefix: '/api/admin/',
   aiCoding: localStorage.getItem('aiCoding') == 'true',
   aiCodingWidth: localStorage.getItem('aiCodingWidth') || '380',
+  allowSignUp: false,
 }
 
 // mutations
@@ -26,6 +27,9 @@ export const mutations = {
   setAiCodingWidth (state, width) {
     state.aiCodingWidth = width
     localStorage.setItem('aiCodingWidth', width)
+  },
+  setAllowSignUp (state, val) {
+    state.allowSignUp = val
   },
 }
 

@@ -129,6 +129,16 @@ export default {
         })
       })
     },
+    getAllowSignUp () {
+      // Public API: works before anyone signs in. If it fails, sign-up stays off (the store's default).
+      var message = {configName: 'OPEN_SIGN_UP'}
+      this.$http.post(this.server + '/api/app/get-app-config', message).then(resp => {
+        var value = resp.body && resp.body.value
+        this.$store.commit('config/setAllowSignUp', value == 'YES')
+      }, err => {
+        this.$store.commit('config/setAllowSignUp', false)
+      })
+    },
     toggleAiCoding () {
       this.$store.commit('config/toggleAiCoding')
     },
@@ -138,6 +148,7 @@ export default {
       Vue.http.headers.common['Authorization'] = this.token
       this.verifyToken()
     }
+    this.getAllowSignUp()
   }
 }
 </script>

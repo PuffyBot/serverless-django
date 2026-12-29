@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError, Co
 from ..my_http import MyError, admin_required
 from ..models.user_model import UserModel
 from ..models.s3_file_model import S3FileModel
-from ..services import dynamo_service
+from ..services import config_service, dynamo_service
 
 STACK_NAME = 'sam-example'
 REPO_NAME = 'serverless-django'
@@ -470,6 +470,20 @@ def terminate_dev_box(req):
         return {'ok': False, 'error': 'Cannot start the teardown: request failed'}
     return {'ok': True}
 
+# Settings anyone may read, signed in or not (the sign-in page needs OPEN_SIGN_UP before there is a user).
+# Only list values that are safe to show to the public: never secrets.
+AVAILABLE_CONFIGS = ['OPEN_SIGN_UP']
+
+def get_app_config(req):
+    data = req.body if isinstance(req.body, dict) else {}
+    config_name = data.get('configName')
+    if not config_name or config_name not in AVAILABLE_CONFIGS:
+        raise MyError('No such config.', 400)
+    # Body: {configName}. Returns {value}: the setting's value (an SSM parameter, see config_service), or None
+    # when it is not set.
+    return {'value': config_service.get(config_name)}
+
+
 AdminRoutes = [
     ('GET', '/api/admin/get-tables', get_admin_tables),
     ('GET', '/api/admin/get-table/:model_name', get_admin_table),
@@ -485,4 +499,5 @@ AdminRoutes = [
     ('GET', '/api/admin/get-dev-box-status', get_dev_box_status),
     ('POST', '/api/admin/launch-dev-box', launch_dev_box),
     ('POST', '/api/admin/terminate-dev-box', terminate_dev_box),
+    ('POST', '/api/app/get-app-config', get_app_config),
 ]
