@@ -29,172 +29,182 @@
           </span>
         </div>
         <div v-else>
-          <div v-for="(f, i) in fields" :key="'field-'+i">
-            <div v-if="isNew">
-              <div v-if="f.type == 'bool' && !f.modifiers.includes('auto')">
-                <checkbox-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="(f.type == 'int' || f.type == 'float') && !f.modifiers.includes('auto')">
-                <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'timestamp' && !f.modifiers.includes('auto')">
-                <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'enum' && !f.modifiers.includes('auto')">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]" :options="f.modifiers[0]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'str' && !f.modifiers.includes('auto')">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :required="f.modifiers.includes('required')" @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'text' && !f.modifiers.includes('auto')">
-                <textarea-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'list' && !f.modifiers.includes('auto')">
-                <strings-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'obj' && !f.modifiers.includes('auto')">
-                <json-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'email' && !f.modifiers.includes('auto')">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :constraints="emailConstraints" @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'password' && !f.modifiers.includes('auto')">
-                <new-password-field :name="'password'" @value-changed="onValueChanged" />
-              </div>
-            </div>
-            <div v-else>
-              <div v-if="f.type == 'bool'">
-                <checkbox-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'int' || f.type == 'float'">
-                <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'timestamp'">
-                <div v-if="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')">
-                  <string-field :name="f.name" :label="f.name" :readonly="true"
-                    :value="timestampToDatetime(localItem[f.name])" />
+          <div v-if="isUserTable">
+            <user-table-item :table="table" :fields="fields" :item="item" :localItem="localItem" @user-updated="userUpdated" />
+          </div>
+          <div v-else>
+            <div v-for="(f, i) in fields" :key="'field-'+i">
+              <div v-if="isNew">
+                <div v-if="f.type == 'bool' && !f.modifiers.includes('auto')">
+                  <checkbox-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    @value-changed="onValueChanged" />
                 </div>
-                <div v-else>
-                  <number-field :name="f.name" :label="f.name"
-                    :value="localItem[f.name]" @value-changed="onValueChanged" />
+                <div v-if="(f.type == 'int' || f.type == 'float') && !f.modifiers.includes('auto')">
+                  <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'timestamp' && !f.modifiers.includes('auto')">
+                  <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'enum' && !f.modifiers.includes('auto')">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]" :options="f.modifiers[0]"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'str' && !f.modifiers.includes('auto')">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :required="f.modifiers.includes('required')" @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'text' && !f.modifiers.includes('auto')">
+                  <textarea-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'list' && !f.modifiers.includes('auto')">
+                  <strings-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'obj' && !f.modifiers.includes('auto')">
+                  <json-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'email' && !f.modifiers.includes('auto')">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :constraints="emailConstraints" @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'password' && !f.modifiers.includes('auto')">
+                  <new-password-field :name="'password'" @value-changed="onValueChanged" />
                 </div>
               </div>
-              <div v-if="f.type == 'enum'">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]" :options="f.modifiers[0]"
-                  :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'str'">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  :required="f.modifiers.includes('required')" @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'text'">
-                <textarea-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'list'">
-                <strings-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'obj'">
-                <json-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'email'">
-                <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
-                  :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
-                  :constraints="emailConstraints" @value-changed="onValueChanged" />
-              </div>
-              <div v-if="f.type == 'password' && !f.modifiers.includes('readonly') && !f.modifiers.includes('auto')">
-                <div class="mt-4">
-                  <div class="field">
-                    <label class="label">
-                      <span>Password</span>
-                    </label>
+              <div v-else>
+                <div v-if="f.type == 'bool'">
+                  <checkbox-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'int' || f.type == 'float'">
+                  <number-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'timestamp'">
+                  <div v-if="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')">
+                    <string-field :name="f.name" :label="f.name" :readonly="true"
+                      :value="timestampToDatetime(localItem[f.name])" />
+                  </div>
+                  <div v-else>
+                    <number-field :name="f.name" :label="f.name"
+                      :value="localItem[f.name]" @value-changed="onValueChanged" />
+                  </div>
+                </div>
+                <div v-if="f.type == 'enum'">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]" :options="f.modifiers[0]"
+                    :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'str'">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    :required="f.modifiers.includes('required')" @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'text'">
+                  <textarea-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'list'">
+                  <strings-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 ||f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'obj'">
+                  <json-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'email'">
+                  <string-field :name="f.name" :label="f.name" :value="localItem[f.name]"
+                    :readonly="i == 0 || f.modifiers.includes('readonly') || f.modifiers.includes('auto')"
+                    :constraints="emailConstraints" @value-changed="onValueChanged" />
+                </div>
+                <div v-if="f.type == 'password' && !f.modifiers.includes('readonly') && !f.modifiers.includes('auto')">
+                  <div class="mt-4">
                     <div class="field">
-                      <div class="control">
-                        <button class="button" @click="changePasswordModal.opened = true">Change password</button>
+                      <label class="label">
+                        <span>Password</span>
+                      </label>
+                      <div class="field">
+                        <div class="control">
+                          <button class="button" @click="changePasswordModal.opened = true">Change password</button>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div v-if="isNew">
-            <div class="field is-grouped mt-6">
+            <div v-if="isNew">
+              <div class="field is-grouped mt-6">
+                <div class="control">
+                  <button class="button is-link" :disabled="!itemValid" :class="{'is-loading': waitingCreate}" @click="createItem">
+                    <i class="fas fa-save"></i>&nbsp;&nbsp;
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="field is-grouped mt-6">
               <div class="control">
-                <button class="button is-link" :disabled="!itemValid" :class="{'is-loading': waitingCreate}" @click="createItem">
+                <button class="button is-link" :disabled="!changes.length || !itemValid" :class="{'is-loading': waitingUpdate}" @click="updateItem">
                   <i class="fas fa-save"></i>&nbsp;&nbsp;
                   <span>Save</span>
                 </button>
               </div>
+              <div class="control">
+                <button class="button" :disabled="!changes.length" @click="resetItem">Reset</button>
+              </div>
+              <div class="control">
+                <button class="button is-danger is-outlined" :disabled="Boolean(changes.length)" @click="deleteItem">
+                  <span class="icon">
+                    <i class="far fa-trash-alt"></i>
+                  </span>
+                  <span>Delete</span>
+                </button>
+              </div>
             </div>
+
+            <div v-if="error" class="notification is-danger is-light">
+              <button class="delete" @click="error=''"></button>
+              {{error}}
+            </div>
+
+            <article class="message is-warning mt-5" v-if="changes.length && !isNew">
+              <div class="message-body">
+                You have unsaved changes.
+              </div>
+            </article>
+
+            <article class="message is-success mt-5" v-if="createSucceeded">
+              <div class="message-body">
+                Created item successfully.
+              </div>
+            </article>
+
+            <article class="message is-success mt-5" v-if="updateSucceeded">
+              <div class="message-body">
+                Updated item successfully.
+              </div>
+            </article>
+
+            <article class="message is-success mt-5" v-if="deleteSucceeded">
+              <div class="message-body">
+                Deleted item successfully.
+              </div>
+            </article>
+
+            <change-password-modal :opened="changePasswordModal.opened" @closeChangePasswordModal="changePasswordModal.opened = false" />
           </div>
-          <div v-else class="field is-grouped mt-6">
-            <div class="control">
-              <button class="button is-link" :disabled="!changes.length || !itemValid" :class="{'is-loading': waitingUpdate}" @click="updateItem">
-                <i class="fas fa-save"></i>&nbsp;&nbsp;
-                <span>Save</span>
-              </button>
-            </div>
-            <div class="control">
-              <button class="button" :disabled="!changes.length" @click="resetItem">Reset</button>
-            </div>
-            <div class="control">
-              <button class="button is-danger is-outlined" :disabled="Boolean(changes.length)" @click="deleteItem">
-                <span class="icon">
-                  <i class="far fa-trash-alt"></i>
-                </span>
-                <span>Delete</span>
-              </button>
-            </div>
-          </div>
-
-          <article class="message is-warning mt-5" v-if="changes.length && !isNew">
-            <div class="message-body">
-              You have unsaved changes.
-            </div>
-          </article>
-
-          <article class="message is-success mt-5" v-if="createSucceeded">
-            <div class="message-body">
-              Created item successfully.
-            </div>
-          </article>
-
-          <article class="message is-success mt-5" v-if="updateSucceeded">
-            <div class="message-body">
-              Updated item successfully.
-            </div>
-          </article>
-
-          <article class="message is-success mt-5" v-if="deleteSucceeded">
-            <div class="message-body">
-              Deleted item successfully.
-            </div>
-          </article>
-
-          <change-password-modal :opened="changePasswordModal.opened" @closeChangePasswordModal="changePasswordModal.opened = false" />
         </div>
       </div>
     </div>
@@ -211,6 +221,7 @@ import TextareaField from '../form/TextareaField.vue'
 import CheckboxField from '../form/CheckboxField.vue'
 import ChangePasswordModal from '../modals/ChangePasswordModal.vue'
 import NewPasswordField from '../form/NewPasswordField.vue'
+import UserTableItem from './UserTableItem.vue'
 
 export default {
   name: 'admin-table-item',
@@ -223,6 +234,7 @@ export default {
     TextareaField,
     ChangePasswordModal,
     NewPasswordField,
+    UserTableItem,
   },
   data () {
     return {
@@ -261,6 +273,9 @@ export default {
     },
     tableModel () {
       return this.$route.params.tableModel
+    },
+    isUserTable () {
+      return this.tableModel == 'user'
     },
     itemId () {
       return this.$route.params.itemId
@@ -456,6 +471,9 @@ export default {
     },
     closeChangePasswordModal () {
       this.changePasswordModal.opened = false
+    },
+    userUpdated () {
+      this.getItem()
     },
   },
   mounted () {

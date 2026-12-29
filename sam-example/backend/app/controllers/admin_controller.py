@@ -10,6 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError, Co
 
 from ..my_http import MyError, admin_required
 from ..models.user_model import UserModel
+from ..models.s3_file_model import S3FileModel
 from ..services import dynamo_service
 
 STACK_NAME = 'sam-example'
@@ -25,6 +26,7 @@ _bedrock_client = None
 
 AdminModels = [
     ('user', UserModel),
+    ('s3File', S3FileModel),
 ]
 
 def get_model_class(model_name):
@@ -468,71 +470,6 @@ def terminate_dev_box(req):
         return {'ok': False, 'error': 'Cannot start the teardown: request failed'}
     return {'ok': True}
 
-EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-
-@admin_required
-def create_and_invite_user(req):
-    """Body: {email, username?, groups?, isAdmin?}. Create the user with a random password no one knows, and
-    email them an invite link (valid 3 days) to set their own. Returns {user, invited}; `invited` is False with
-    an `error` when the user was created but the email could not be sent (409 if the email already has a user)."""
-    body = req.body if isinstance(req.body, dict) else {}
-    email = body.get('email')
-    if not isinstance(email, str) or not EMAIL_PATTERN.match(email.strip()):
-        raise MyError('A valid email is required', 400)
-    email = email.strip()
-    username = body.get('username')
-    if username is None or (isinstance(username, str) and not username.strip()):
-        username = email.split('@', 1)[0]
-    if not isinstance(username, str):
-        raise MyError('username must be a string', 400)
-    groups = body.get('groups', [])
-    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
-        raise MyError('groups must be a list of strings', 400)
-    is_admin = body.get('isAdmin', False)
-    if not isinstance(is_admin, bool):
-        raise MyError('isAdmin must be true or false', 400)
-
-    user = UserModel.create({
-        'email': email,
-        'username': username.strip(),
-        'groups': groups,
-        'isAdmin': is_admin,
-        # UserModel.create needs a password; the user sets their own from the invite link.
-        'password': secrets.token_urlsafe(32),
-    })
-    try:
-        invited = user.send_reset_password(invite=True)
-    except Exception as e:
-        print('Invite email failed: %r' % e)
-        return {'user': user.to_json(), 'invited': False, 'error': 'The user was created, but the invite email failed'}
-    return {'user': user.to_json(), 'invited': invited}
-
-@admin_required
-def send_user_invitation(req):
-    """Body: {id} or {email} of an existing user. Email them an invite link (valid 3 days) to set their password,
-    for example when the first invite failed or expired. A link already sent keeps working: it has the same key.
-    Returns {invited}; False with an `error` when one was sent too recently (see RESET_EMAIL_INTERVAL and
-    RESET_EMAILS_PER_DAY in user_model) or the email could not be sent."""
-    body = req.body if isinstance(req.body, dict) else {}
-    user_id = body.get('id')
-    email = body.get('email')
-    if isinstance(user_id, str) and user_id:
-        user = UserModel.get(user_id)
-    elif isinstance(email, str) and email.strip():
-        user = UserModel.get_by_email(email.strip())
-    else:
-        raise MyError('id or email is required', 400)
-    if not user:
-        raise MyError('No such user', 404)
-    try:
-        invited = user.send_reset_password(invite=True)
-    except Exception as e:
-        print('Invite email failed: %r' % e)
-        return {'invited': False, 'error': 'The invite email could not be sent'}
-    if not invited:
-        return {'invited': False, 'error': 'An email was sent to this user too recently; try again later'}
-    return {'invited': True}
-
 AdminRoutes = [
     ('GET', '/api/admin/get-tables', get_admin_tables),
     ('GET', '/api/admin/get-table/:model_name', get_admin_table),
@@ -548,6 +485,4 @@ AdminRoutes = [
     ('GET', '/api/admin/get-dev-box-status', get_dev_box_status),
     ('POST', '/api/admin/launch-dev-box', launch_dev_box),
     ('POST', '/api/admin/terminate-dev-box', terminate_dev_box),
-    ('POST', '/api/admin/create-and-invite-user', create_and_invite_user),
-    ('POST', '/api/admin/send-user-invitation', send_user_invitation),
 ]

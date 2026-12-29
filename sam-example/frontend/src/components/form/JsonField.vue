@@ -3,7 +3,7 @@
     <div class="field">
       <label class="label">
         <span>{{label}}</span>&nbsp;
-        <span class="has-text-danger has-text-weight-light is-size-7" v-if="required">Required</span>
+        <span v-if="tag" class="tag" :class="{[tag.type]: Boolean(tag.type)}">{{ tag.text || tag }}</span>
       </label>
       <div class="control">
         <textarea class="textarea" :class="{'my-disbaled-field': readonly, 'is-danger': !isValidJson}" :placeholder="placeholder" v-model="localValue" :readonly="readonly" :disabled="readonly"></textarea>
@@ -16,7 +16,7 @@
 <script>
 export default {
   name: 'json-field',
-  props: ['name', 'label', 'required', 'value', 'placeholder', 'readonly'],
+  props: ['name', 'label', 'required', 'value', 'placeholder', 'readonly', 'tag'],
   data () {
     return {
       localValue: null,

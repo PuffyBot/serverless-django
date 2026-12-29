@@ -3,7 +3,7 @@
     <div class="field">
       <label class="label">
         <span>{{label}}</span>&nbsp;
-        <span class="has-text-danger has-text-weight-normal is-size-7" v-if="false">Required</span>
+        <span v-if="tag" class="tag" :class="{[tag.type]: Boolean(tag.type)}">{{ tag.text || tag }}</span>
       </label>
       <div class="field" :class="{'has-addons': prefix}">
         <p class="control" v-if="prefix">
@@ -33,7 +33,7 @@
 <script>
 export default {
   name: 'string-field',
-  props: ['name', 'label', 'required', 'value', 'placeholder', 'prefix', 'readonly', 'options', 'constraints', 'helpInfo'],
+  props: ['name', 'label', 'required', 'value', 'placeholder', 'prefix', 'readonly', 'options', 'constraints', 'helpInfo', 'tag'],
   data () {
     return {
       localValue: null,

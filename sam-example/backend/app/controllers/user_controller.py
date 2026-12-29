@@ -1,4 +1,6 @@
-from ..my_http import MyError, user_required
+import re
+import secrets
+from ..my_http import MyError, user_required, admin_required
 from ..models.user_model import UserModel, INVALID_RESET_LINK
 
 
@@ -40,6 +42,80 @@ def reset_password(req):
         raise MyError(INVALID_RESET_LINK, 400)
     user.reset_password_with_key(key, password)
     return {'ok': True}
+
+EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+def _create_user_from_body(body):
+    """Create a user from an admin's {email, username?, groups?, isAdmin?}, with a random password that no one
+    knows: the user sets their own from an invite or forget-password link."""
+    email = body.get('email')
+    if not isinstance(email, str) or not EMAIL_PATTERN.match(email.strip()):
+        raise MyError('A valid email is required', 400)
+    # Lowercase, as the sign-in and forget-password forms send it: the email is looked up exactly as stored.
+    email = email.strip().lower()
+    username = body.get('username')
+    if username is None or (isinstance(username, str) and not username.strip()):
+        username = email.split('@', 1)[0]
+    if not isinstance(username, str):
+        raise MyError('username must be a string', 400)
+    groups = body.get('groups') or []
+    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+        raise MyError('groups must be a list of strings', 400)
+    is_admin = body.get('isAdmin', False)
+    if not isinstance(is_admin, bool):
+        raise MyError('isAdmin must be true or false', 400)
+    return UserModel.create({     # 409 if the email already has a user
+        'email': email,
+        'username': username.strip(),
+        'groups': groups,
+        'isAdmin': is_admin,
+        'password': secrets.token_urlsafe(32),
+        'avatar': '',
+    })
+
+@admin_required
+def create_user(req):
+    # Body: {email, username?, groups?, isAdmin?}. Returns the new user. They can set a password with
+    # forget-password, or an admin can invite them later (send-invite).
+    body = req.body if isinstance(req.body, dict) else {}
+    return _create_user_from_body(body).to_json()
+
+@admin_required
+def create_and_invite_user(req):
+    # Body: as create_user. Creates the user and emails an invite link (valid 3 days) to set their password.
+    # Returns the new user with `invited`; when the email failed, `invited` is False with an `inviteError`
+    # (the user still exists: send the invite again with send-invite).
+    body = req.body if isinstance(req.body, dict) else {}
+    user = _create_user_from_body(body)
+    data = user.to_json()
+    try:
+        data['invited'] = user.send_reset_password(invite=True)
+    except Exception as e:
+        print('Invite email failed: %r' % e)
+        data['invited'] = False
+        data['inviteError'] = 'The user was created, but the invite email could not be sent'
+    return data
+
+@admin_required
+def send_invite(req):
+    # Body: {id} of an existing user. Emails them an invite link (valid 3 days) to set their password; a link
+    # sent earlier keeps working (same key). Returns {invited}, False with an `error` when an email was sent to
+    # this user too recently (user_model's RESET_EMAIL_INTERVAL and RESET_EMAILS_PER_DAY) or SES failed.
+    body = req.body if isinstance(req.body, dict) else {}
+    user_id = body.get('id')
+    if not isinstance(user_id, str) or not user_id:
+        raise MyError('id is required', 400)
+    user = UserModel.get(user_id)
+    if not user:
+        raise MyError('No such user', 404)
+    try:
+        invited = user.send_reset_password(invite=True)
+    except Exception as e:
+        print('Invite email failed: %r' % e)
+        return {'invited': False, 'error': 'The invite email could not be sent'}
+    if not invited:
+        return {'invited': False, 'error': 'An email was sent to this user too recently. Please try again later.'}
+    return {'invited': True}
 
 @user_required
 def sign_out(req):

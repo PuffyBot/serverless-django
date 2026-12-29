@@ -76,7 +76,10 @@
                       {{ item[f.name] }}
                     </router-link>
                     <span v-else>
-                      {{ item[f.name] }}
+                      <span>{{ item[f.name] }}</span>
+                      <span v-if="isUserTable && f.name=='email' && !item.tokenUsedAt">
+                        &nbsp<span class="tag is-warning">Not Signed In yet</span>
+                      </span>
                     </span>
                   </span>
                 </td>
@@ -138,6 +141,9 @@ export default {
     },
     tableModel () {
       return this.$route.params.tableModel
+    },
+    isUserTable () {
+      return this.tableModel == 'user'
     },
     displayFields () {
       if (!this.table) {
@@ -298,6 +304,9 @@ export default {
       })
     },
     timestampToDatetime (t) {
+      if (!t) {
+        return ''
+      }
       var dt = new Date(t * 1000)
       var format = 'yyyy-mm-dd HH:MM'
       return dateFormat(dt, format)
