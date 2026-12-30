@@ -65,11 +65,31 @@ SKIP_DIRS = DENIED_PARTS | {"__pycache__", "dist"}
 
 SYSTEM_PROMPT = f"""You are a coding agent working on a web app in {ROOT}.
 - backend/: Python AWS SAM application (template.yaml in the project root).
-- frontend/: Vue 2 + Vite app. The Vite dev server hot-reloads, so frontend edits need no restart.
+- frontend/: Vue 2 + Vite app. The Vite dev server hot-reloads, so you do not need to restart it.
 Paths you pass to tools are relative to the project root. Read code before changing it and keep
-edits minimal. Prefer edit_file over rewriting whole files. After backend changes that need a
-rebuild (template.yaml, dependencies, new handlers), call restart_dev_server with target "backend".
-Use get_dev_server_logs to check for errors. Be concise in your final answer."""
+edits minimal. Prefer edit_file over rewriting whole files.
+The local backend serves the code from the last `sam build`, not backend/ itself: after ANY change under
+backend/, to template.yaml or to samconfig.toml, call restart_dev_server with target "backend" (it runs
+`sam build`) before you test it, or you will be testing the old code.
+At the end of your turn, any dev server whose files changed since it was last restarted is restarted
+automatically before your answer is shown. Use get_dev_server_logs to check for errors.
+Never deploy or delete the app's AWS stack or frontend: the user deploys with the Commit & Deploy button.
+If asked to deploy, tell them to use that button.
+
+Big features: the app has three layers: template.yaml (AWS resources: tables, buckets, permissions,
+parameters), backend/ and frontend/. When a request needs changes in more than one layer, or is too big
+to do well in one round, do not do it all at once:
+1. Reply with a short numbered plan of small tasks, each within one layer, in the order template.yaml,
+   then backend, then frontend. Then do only the first task.
+2. In each later round, do only the next task in the plan.
+3. End every answer for such a feature with the plan, marking done tasks with [x] and the next one with
+   [ ], and ask the user to say "continue" for the next task (or to change the plan).
+If the user asks you to do everything at once, do it in one round.
+The local backend uses the deployed AWS resources, so a new or changed resource in template.yaml (such
+as a new table) does not exist until the user deploys. So a template.yaml task ends its round on its
+own, before any backend task that uses it. A reminder to deploy is added to your answer automatically.
+
+Be concise in your final answer."""
 
 TOOLS = [
     {
@@ -360,12 +380,48 @@ def tool_search(pattern, path="."):
     return "\n".join(matches) or "No matches"
 
 
+# Deploying is the Commit & Deploy button's job (run_deploy): it commits first, and it has the time a deploy needs
+# (run_command kills a command after COMMAND_TIMEOUT, which would cut a deploy off halfway). This stops the agent
+# deploying by accident; a determined script could still get around it.
+DEPLOY_SCRIPTS = {"deploy-frontend.sh", "delete-stack.py"}
+SAM_DEPLOY_COMMANDS = {"deploy", "delete", "sync"}
+CLOUDFORMATION_CHANGE_COMMANDS = {"create-stack", "update-stack", "delete-stack", "deploy", "create-change-set",
+                                  "execute-change-set", "cancel-update-stack", "continue-update-rollback"}
+
+
+def deploy_command_reason(argv):
+    """Why argv would deploy or delete the app (a short description), or None."""
+    words = list(argv)
+    while words and (words[0] == "env" or ("=" in words[0] and not words[0].startswith("-"))):
+        words.pop(0)   # `env X=1 sam deploy`
+    if not words:
+        return None
+    if any(os.path.basename(w) in DEPLOY_SCRIPTS for w in words):   # also `bash ./deploy-frontend.sh`
+        return "a deploy script"
+    program = os.path.basename(words[0])
+    commands = [w for w in words[1:] if not w.startswith("-")]
+    # Look past option values too (`sam --profile p deploy`, `aws --region r cloudformation deploy`).
+    if program == "sam":
+        found = [c for c in commands if c in SAM_DEPLOY_COMMANDS]
+        if found:
+            return f"`sam {found[0]}`"
+    if program == "aws" and "cloudformation" in commands:
+        rest = commands[commands.index("cloudformation") + 1:]
+        if rest and rest[0] in CLOUDFORMATION_CHANGE_COMMANDS:
+            return f"`aws cloudformation {rest[0]}`"
+    return None
+
+
 async def tool_run_command(command, cwd="."):
     argv = shlex.split(command)
     if not argv:
         raise ValueError("Empty command")
     if any(".aws" in a or ".ssh" in a for a in argv):
         raise ValueError("Commands may not reference credential directories")
+    reason = deploy_command_reason(argv)
+    if reason:
+        raise ValueError(f"Deploying is not allowed here ({reason}): the user deploys with the Commit & Deploy "
+                         "button. Tell them to use it.")
     return truncate(await exec_capture(argv, safe_path(cwd)))
 
 
@@ -411,6 +467,110 @@ async def run_tool(name, args):
         return f"{type(e).__name__}: {e}", True
 
 
+# ─── Restarting dev servers at the end of a turn ──────────────────────────────
+# At the end of a turn, restart each dev server whose files changed since it was last restarted:
+# - backend: `sam local` serves the code from the last `sam build`, so changes are not live until a rebuild.
+# - frontend: Vite's hot reload sometimes leaves the page stuck after the agent's changes. After a restart the page
+#   reloads by itself (Vite's client reloads when its server comes back), and the chat reconnects and gets its
+#   history, final answer included.
+def target_of(path):
+    """The dev server a project path belongs to: 'backend', 'frontend' or None."""
+    if is_backend_path(path):
+        return "backend"
+    if is_frontend_path(path):
+        return "frontend"
+    return None
+
+
+def tool_rel_path(args):
+    """The project-relative path a file tool was given, or None."""
+    try:
+        return os.path.relpath(safe_path(args.get("path", "")), ROOT).replace(os.sep, "/")
+    except (ValueError, TypeError):
+        return None
+
+
+async def changed_files_snapshot():
+    """{path: mtime} of the files git reports as changed or new, or None when git cannot tell."""
+    try:
+        status = await get_git_status()
+    except Exception:
+        return None
+    if status is None:
+        return None
+    snapshot = {}
+    for f in status["files"]:
+        try:
+            snapshot[f["path"]] = os.stat(os.path.join(ROOT, f["path"])).st_mtime_ns
+        except OSError:
+            snapshot[f["path"]] = None   # deleted
+    return snapshot
+
+
+def paths_changed_between(before, after):
+    """The paths that differ between two snapshots, or None if either is missing."""
+    if before is None or after is None:
+        return None
+    return {p for p in before.keys() | after.keys() if before.get(p, "-") != after.get(p, "-")}
+
+
+TEMPLATE_REMINDER = (
+    "\n\n**template.yaml changed.** The local backend uses the deployed AWS resources, so new or changed "
+    "resources (such as a new table) don't exist until you deploy. Click **Commit & Deploy** before testing "
+    "backend code that uses them.")
+
+
+def restart_succeeded(name, out):
+    """Whether restart output (one server's, or several joined) says `name` is up."""
+    return any(line.strip() in (f"{name}: active", f"{name}: running") for line in out.splitlines())
+
+
+async def restart_changed_dev_servers(session, tool_calls):
+    """Restart the dev servers this turn changed and did not restart since. Returns a note for the final
+    answer about any restart that failed, else ''."""
+    notes = ""
+    for name in ("backend", "frontend"):   # the backend first: its build is what can fail
+        if name not in session.changed:
+            continue
+        session.changed.discard(name)
+        await session.emit({"type": "tool_call", "name": "restart_dev_server", "status": "calling"})
+        log_activity(f"restart {name}")
+        try:
+            out = await restart_one(name)
+        except Exception as e:
+            out = f"{name}: {type(e).__name__}: {e}"
+        await session.emit({"type": "tool_call", "name": "restart_dev_server", "status": "done"})
+        tool_calls.append({"name": "restart_dev_server", "status": "done"})
+        if not restart_succeeded(name, out):
+            print(f"Restarting {name} failed: {out}", file=sys.stderr)
+            notes += f"\n\n**Restarting the {name} dev server failed:**\n```\n" + tail(out) + "\n```"
+    return notes
+
+
+async def run_tool_tracking_changes(session, name, args):
+    """run_tool, also noting in session.changed which dev servers the call changed (or restarted), and in
+    session.template_changed whether it changed template.yaml."""
+    before = await changed_files_snapshot() if name == "run_command" else None
+    text, is_error = await run_tool(name, args)
+    paths = set()
+    if name == "run_command":   # it may have changed files even when it failed
+        paths = paths_changed_between(before, await changed_files_snapshot())
+        if paths is None:   # git could not tell: assume both servers changed (but not the template)
+            session.changed |= set(DEV_SERVERS)
+            paths = set()
+    elif not is_error and name in ("write_file", "edit_file"):
+        path = tool_rel_path(args)
+        paths = {path} if path else set()
+    session.changed |= {t for t in map(target_of, paths) if t}
+    if "template.yaml" in paths:
+        session.template_changed = True
+    if not is_error and name == "restart_dev_server":
+        for target in DEV_SERVERS:
+            if args.get("target") in (target, "both") and restart_succeeded(target, text):
+                session.changed.discard(target)
+    return text, is_error
+
+
 # ─── Sessions (per user, persisted) ───────────────────────────────────────────
 class Session:
     """Conversation state for one user. Survives reconnects and server restarts.
@@ -426,6 +586,8 @@ class Session:
         self.ws = None      # the currently connected client, if any
         self.busy = False
         self.task = None
+        self.changed = set()   # dev servers whose files this turn changed since they were last restarted
+        self.template_changed = False   # this turn changed template.yaml
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -491,6 +653,8 @@ async def run_agent(session, user_text):
     messages = session.llm
     messages.append({"role": "user", "content": [{"text": user_text}]})
     tool_calls = []
+    session.changed = set()
+    session.template_changed = False
     final = "I reached the maximum number of steps. Please try a more specific request."
     for _ in range(MAX_ITERATIONS):
         response = await asyncio.to_thread(converse, messages)
@@ -506,7 +670,7 @@ async def run_agent(session, user_text):
         for tu in tool_uses:
             await session.emit({"type": "tool_call", "name": tu["name"], "status": "calling"})
             log_activity(f"tool {tu['name']}")
-            text, is_error = await run_tool(tu["name"], tu["input"])
+            text, is_error = await run_tool_tracking_changes(session, tu["name"], tu["input"])
             await session.emit({"type": "tool_call", "name": tu["name"], "status": "done"})
             tool_calls.append({"name": tu["name"], "status": "done"})
             result = {"toolUseId": tu["toolUseId"], "content": [{"text": text or "(no output)"}]}
@@ -518,6 +682,9 @@ async def run_agent(session, user_text):
         # Ran out of steps with a dangling tool_result turn; add a closing assistant turn so the history stays valid.
         messages.append({"role": "assistant", "content": [{"text": final}]})
 
+    final += await restart_changed_dev_servers(session, tool_calls)   # before the answer goes out
+    if session.template_changed:
+        final += TEMPLATE_REMINDER
     session.display.append({"role": "assistant", "text": final, "toolCalls": tool_calls})
     log_activity("assistant_message")
     await session.emit({"type": "assistant_message", "message": final})
@@ -531,6 +698,13 @@ async def run_turn(session, user_text):
         print(f"Agent error: {e!r}", file=sys.stderr)
         del session.llm[start:]  # drop the incomplete turn so the history stays valid
         message = f"{type(e).__name__}: {e}"
+        try:
+            # files changed before the error still need the restart
+            message += await restart_changed_dev_servers(session, [])
+            if session.template_changed:
+                message += TEMPLATE_REMINDER
+        except Exception as e2:
+            print(f"Frontend restart error: {e2!r}", file=sys.stderr)
         session.display.append({"role": "assistant", "text": "Error: " + message, "toolCalls": []})
         await session.emit({"type": "error", "message": message})
     finally:
