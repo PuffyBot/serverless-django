@@ -69,3 +69,48 @@ chmod 640 /etc/caddy/Caddyfile
 systemctl stop caddy || true
 rm -rf /var/lib/caddy/.local/share/caddy
 systemctl enable --now caddy
+
+# ---- Caddy certificate watchdog ----
+# Caddy gives up on some ACME errors (such as Let's Encrypt's passing "Certificate not found" when it
+# downloads a just-issued certificate) and does not retry until it is restarted, which leaves the box
+# without HTTPS. This restarts Caddy when it has no certificate after a failed attempt, a few times at most:
+# Let's Encrypt allows 5 certificates a week for one hostname. Its log: journalctl -u caddy-cert-watchdog
+cat > /usr/local/bin/caddy-cert-watchdog <<'EOF'
+#!/bin/bash
+# Usage: caddy-cert-watchdog HOST
+HOST="$1"
+MAX_RESTARTS=3
+CHECK_SECONDS=15
+RESTART_AFTER_SECONDS=300   # restart even with no failure logged, if there is still no certificate by then
+RETRY_DELAY_SECONDS=60      # before a restart, give a passing CA problem time to clear
+
+has_cert() { compgen -G "/var/lib/caddy/.local/share/caddy/certificates/*/$HOST/$HOST.crt" > /dev/null; }
+
+restarts=0
+since=$(date +%s)
+until has_cert; do
+    sleep "$CHECK_SECONDS"
+    has_cert && break
+    log=$(journalctl -u caddy --no-pager -o cat --since "@$since" 2>/dev/null)
+    if grep -q 'rateLimited' <<<"$log"; then
+        echo "no certificate for $HOST: Let's Encrypt rate limit reached, not retrying"
+        exit 1
+    fi
+    if grep -q '"msg":"job failed"' <<<"$log" || [ $(( $(date +%s) - since )) -ge "$RESTART_AFTER_SECONDS" ]; then
+        if [ "$restarts" -ge "$MAX_RESTARTS" ]; then
+            echo "no certificate for $HOST after $restarts restarts of caddy, giving up"
+            exit 1
+        fi
+        restarts=$((restarts + 1))
+        echo "no certificate for $HOST yet: restarting caddy ($restarts/$MAX_RESTARTS) in ${RETRY_DELAY_SECONDS}s"
+        sleep "$RETRY_DELAY_SECONDS"
+        has_cert && break
+        since=$(date +%s)
+        systemctl restart caddy
+    fi
+done
+echo "certificate for $HOST is in place"
+EOF
+chmod 755 /usr/local/bin/caddy-cert-watchdog
+systemd-run --unit=caddy-cert-watchdog --no-block /usr/local/bin/caddy-cert-watchdog "$HOST" \
+    || echo "could not start the caddy certificate watchdog"

@@ -30,6 +30,7 @@ import urllib.error
 import urllib.request
 
 import boto3
+import botocore.config
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
@@ -57,6 +58,7 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))  # sam-ex
 FRONTEND = os.path.join(ROOT, "frontend")
 
 MAX_ITERATIONS = 25
+MAX_OUTPUT_TOKENS = 16000   # room for a whole file in one write_file call
 MAX_TOOL_OUTPUT = 20000
 COMMAND_TIMEOUT = 120
 # Path components the agent may never touch (secrets, VCS, deps, and this server itself).
@@ -65,13 +67,14 @@ SKIP_DIRS = DENIED_PARTS | {"__pycache__", "dist"}
 
 SYSTEM_PROMPT = f"""You are a coding agent working on a web app in {ROOT}.
 - backend/: Python AWS SAM application (template.yaml in the project root).
-- frontend/: Vue 2 + Vite app. The Vite dev server hot-reloads, so you do not need to restart it.
+- frontend/: Vue 2 + Vite app. The Vite dev server hot-reloads, so do not restart it: restarting it takes
+  down the page the user is chatting from. Restart the frontend only if the user asks you to.
 Paths you pass to tools are relative to the project root. Read code before changing it and keep
 edits minimal. Prefer edit_file over rewriting whole files.
 The local backend serves the code from the last `sam build`, not backend/ itself: after ANY change under
 backend/, to template.yaml or to samconfig.toml, call restart_dev_server with target "backend" (it runs
 `sam build`) before you test it, or you will be testing the old code.
-At the end of your turn, any dev server whose files changed since it was last restarted is restarted
+At the end of your turn, if backend files changed since the backend was last restarted, it is restarted
 automatically before your answer is shown. Use get_dev_server_logs to check for errors.
 Never deploy or delete the app's AWS stack or frontend: the user deploys with the Commit & Deploy button.
 If asked to deploy, tell them to use that button.
@@ -164,7 +167,9 @@ def bedrock_tool_config():
     }
 
 
-bedrock = boto3.client("bedrock-runtime", region_name=REGION)
+# A long answer can take minutes to generate, well past boto3's default 60 s read timeout.
+bedrock = boto3.client("bedrock-runtime", region_name=REGION,
+                       config=botocore.config.Config(read_timeout=600, connect_timeout=10))
 
 
 # ─── Path sandbox ─────────────────────────────────────────────────────────────
@@ -467,12 +472,10 @@ async def run_tool(name, args):
         return f"{type(e).__name__}: {e}", True
 
 
-# ─── Restarting dev servers at the end of a turn ──────────────────────────────
-# At the end of a turn, restart each dev server whose files changed since it was last restarted:
-# - backend: `sam local` serves the code from the last `sam build`, so changes are not live until a rebuild.
-# - frontend: Vite's hot reload sometimes leaves the page stuck after the agent's changes. After a restart the page
-#   reloads by itself (Vite's client reloads when its server comes back), and the chat reconnects and gets its
-#   history, final answer included.
+# ─── Restarting the backend at the end of a turn ──────────────────────────────
+# At the end of a turn, restart the backend if its files changed since it was last restarted: `sam local` serves
+# the code from the last `sam build`, so changes are not live until a rebuild. The frontend is never restarted
+# automatically: Vite hot-reloads, and restarting it takes down the page the chat runs in.
 def target_of(path):
     """The dev server a project path belongs to: 'backend', 'frontend' or None."""
     if is_backend_path(path):
@@ -525,11 +528,14 @@ def restart_succeeded(name, out):
     return any(line.strip() in (f"{name}: active", f"{name}: running") for line in out.splitlines())
 
 
+AUTO_RESTART = ("backend",)   # not the frontend: see above
+
+
 async def restart_changed_dev_servers(session, tool_calls):
-    """Restart the dev servers this turn changed and did not restart since. Returns a note for the final
-    answer about any restart that failed, else ''."""
+    """Restart the dev servers in AUTO_RESTART that this turn changed and did not restart since. Returns a
+    note for the final answer about any restart that failed, else ''."""
     notes = ""
-    for name in ("backend", "frontend"):   # the backend first: its build is what can fail
+    for name in AUTO_RESTART:
         if name not in session.changed:
             continue
         session.changed.discard(name)
@@ -594,6 +600,7 @@ class Session:
             self.llm, self.display = data["llm"], data["display"]
         except (OSError, ValueError, KeyError):
             pass
+        self.repair_llm()
 
     def save(self):
         self.display = self.display[-MAX_DISPLAY_KEPT:]
@@ -603,6 +610,12 @@ class Session:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"llm": self.llm, "display": self.display}, f)
         os.replace(tmp, self.path)
+
+    def repair_llm(self):
+        """Make sure every tool_use in the history is answered by a tool_result in the next message, as Bedrock
+        requires: add an error result for any that is not (say, a turn cut off before its tools ran). Without
+        this, one bad turn makes every later request fail with a ValidationException."""
+        self.llm = repair_tool_results(self.llm)
 
     def trim_llm(self):
         """Keep the last MAX_LLM_TURNS user turns. Cut only at a turn start so tool_use/tool_result pairs stay intact."""
@@ -622,6 +635,38 @@ class Session:
 
 
 SESSIONS = {}
+
+UNANSWERED_TOOL_USE = "This tool call was not run: the turn it belonged to was interrupted."
+
+
+def repair_tool_results(llm):
+    """A copy of the Converse history in which each assistant tool_use is answered by a tool_result in the
+    next message, as Bedrock requires. A missing result is added as an error result; a tool_result that
+    answers no tool_use is dropped. At the end of the history, where a result cannot be added without two
+    user messages in a row, unanswered tool_use blocks are removed from the last message instead."""
+    def error_result(tool_use_id):
+        return {"toolResult": {"toolUseId": tool_use_id, "status": "error",
+                               "content": [{"text": UNANSWERED_TOOL_USE}]}}
+
+    out, pending = [], []   # pending: tool_use ids of the last assistant message, not yet answered
+    for m in llm:
+        if m["role"] == "user":
+            results = [b for b in m["content"] if "toolResult" in b and b["toolResult"]["toolUseId"] in pending]
+            answered = {b["toolResult"]["toolUseId"] for b in results}
+            content = ([error_result(u) for u in pending if u not in answered] + results
+                       + [b for b in m["content"] if "toolResult" not in b])
+            pending = []
+            out.append({**m, "content": content or [{"text": "(empty)"}]})   # keep the roles alternating
+        else:
+            if pending:
+                out.append({"role": "user", "content": [error_result(u) for u in pending]})
+            out.append(m)
+            pending = [b["toolUse"]["toolUseId"] for b in m["content"] if "toolUse" in b]
+    if pending:
+        last = out.pop()
+        content = [b for b in last["content"] if "toolUse" not in b] or [{"text": "(interrupted)"}]
+        out.append({**last, "content": content})
+    return out
 
 
 def get_session(key):
@@ -644,7 +689,7 @@ def converse(messages):
         system=[{"text": SYSTEM_PROMPT}],
         messages=messages,
         toolConfig=bedrock_tool_config(),
-        inferenceConfig={"maxTokens": 4096},
+        inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS},
     )
 
 
@@ -662,6 +707,16 @@ async def run_agent(session, user_text):
         messages.append(message)
 
         tool_uses = [b["toolUse"] for b in message["content"] if "toolUse" in b]
+        if response["stopReason"] == "max_tokens" and tool_uses:
+            # The output was cut off inside a tool call, so its input is incomplete: run none of them, and
+            # tell the model why so it can retry in smaller pieces.
+            messages.append({"role": "user", "content": [{"toolResult": {
+                "toolUseId": tu["toolUseId"], "status": "error", "content": [{"text": (
+                    f"Not run: your output reached the {MAX_OUTPUT_TOKENS}-token limit before this tool call "
+                    "was complete, so its input was cut off. Make smaller changes: edit_file for existing "
+                    "files, and write a large new file as a short first version, then add to it with "
+                    "edit_file.")}]}} for tu in tool_uses]})
+            continue
         if response["stopReason"] != "tool_use" or not tool_uses:
             final = "\n".join(b["text"] for b in message["content"] if "text" in b).strip() or "(no response)"
             break
@@ -691,20 +746,24 @@ async def run_agent(session, user_text):
 
 
 async def run_turn(session, user_text):
+    session.repair_llm()
     start = len(session.llm)
     try:
         await run_agent(session, user_text)
+    except asyncio.CancelledError:
+        del session.llm[start:]  # drop the incomplete turn so the saved history stays valid
+        raise
     except Exception as e:
         print(f"Agent error: {e!r}", file=sys.stderr)
         del session.llm[start:]  # drop the incomplete turn so the history stays valid
         message = f"{type(e).__name__}: {e}"
         try:
-            # files changed before the error still need the restart
+            # backend files changed before the error still need the restart
             message += await restart_changed_dev_servers(session, [])
             if session.template_changed:
                 message += TEMPLATE_REMINDER
         except Exception as e2:
-            print(f"Frontend restart error: {e2!r}", file=sys.stderr)
+            print(f"Restart error: {e2!r}", file=sys.stderr)
         session.display.append({"role": "assistant", "text": "Error: " + message, "toolCalls": []})
         await session.emit({"type": "error", "message": message})
     finally:

@@ -1,8 +1,10 @@
+import hashlib
 import json
 import os
 import re
 import boto3
 import time
+from datetime import datetime, timezone
 import requests
 from botocore.exceptions import ClientError
 
@@ -231,11 +233,25 @@ def _run_instances_when_profile_ready(ec2, **kwargs):
             time.sleep(5)
 
 
+def _client_token(allocation_id, execution_name):
+    """The RunInstances idempotency token: the same for retries within one execution, new for each launch.
+
+    EC2 remembers a token for a while after its instance is gone, and a box relaunched under the same name
+    gets the same Elastic IP, so the allocation id alone would make a relaunch fail with
+    IdempotentParameterMismatch (or, if nothing else changed, return the old instance). Tokens are at most 64
+    characters, so the execution name is hashed.
+    """
+    if not execution_name:
+        return allocation_id
+    return f'{allocation_id}-{hashlib.sha256(execution_name.encode()).hexdigest()[:32]}'
+
+
 def handle_ec2_creation(event, context):
     """Launch the dev box instance.
 
     Input:  {"allocationId": "eipalloc-...", "amiId": "ami-...", "prodApiServer": "https://...",
-             "stack": "<app stack name>", "name": "<box name>" (optional)}
+             "stack": "<app stack name>", "name": "<box name>" (optional),
+             "executionName": "<the Step Functions execution name>" (optional, makes each launch distinct)}
             (the output of handle_ip_allocation plus the rest; extra fields are passed through)
     Output: the input plus {"instanceId", "securityGroupId", "roleArn", "instanceProfileName"}. The instance is
             still starting; the user-data script attaches the Elastic IP, then configures Caddy and the files.
@@ -244,8 +260,8 @@ def handle_ec2_creation(event, context):
     (DEV_BOX_ROLE_NAME) plus the app stack's managed policy (its MyAppPolicyArn output) attached by reference,
     so later updates to that policy reach running boxes.
 
-    Safe to retry: the instance uses the allocation id as its idempotency token, and the security group
-    is looked up by name before it is created.
+    Safe to retry: the instance's idempotency token comes from the allocation id and the execution name (see
+    _client_token), and the security group is looked up by name before it is created.
     """
     event = event or {}
     allocation_id = event.get('allocationId')
@@ -253,6 +269,7 @@ def handle_ec2_creation(event, context):
     prod_api_server = event.get('prodApiServer')
     stack_name = event.get('stack')
     name = event.get('name')
+    execution_name = event.get('executionName')
     if not isinstance(allocation_id, str) or not ALLOCATION_ID_RE.fullmatch(allocation_id):
         raise ValueError('allocationId must look like eipalloc-0123456789abcdef0')
     if not isinstance(ami_id, str) or not AMI_ID_RE.fullmatch(ami_id):
@@ -263,6 +280,8 @@ def handle_ec2_creation(event, context):
         raise ValueError('stack must be the name of the app CloudFormation stack')
     if name is not None and not (isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name)):
         raise ValueError('name must be 1-64 characters of letters, digits, ".", "_" or "-"')
+    if execution_name is not None and not (isinstance(execution_name, str) and 0 < len(execution_name) <= 256):
+        raise ValueError('executionName must be a non-empty string')
 
     instance_type = os.environ['INSTANCE_TYPE']
     volume_gb = int(os.environ['VOLUME_SIZE_GB'])
@@ -290,7 +309,7 @@ def handle_ec2_creation(event, context):
         UserData=user_data,  # boto3 base64-encodes this
         # IMDSv2 only. Hop limit 1 keeps containers on the box from reaching the instance credentials.
         MetadataOptions={'HttpTokens': 'required', 'HttpEndpoint': 'enabled', 'HttpPutResponseHopLimit': 1},
-        ClientToken=allocation_id,
+        ClientToken=_client_token(allocation_id, execution_name),
         TagSpecifications=[{'ResourceType': rt, 'Tags': tags} for rt in ('instance', 'volume')],
     )
     return {**event, 'instanceId': resp['Instances'][0]['InstanceId'], 'securityGroupId': security_group_id,
@@ -299,14 +318,35 @@ def handle_ec2_creation(event, context):
 
 HOSTNAME_RE = re.compile(r'[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?')
 REQUEST_TIMEOUT = 10
+# How long after the execution started the box may still fail TLS before CheckEc2 gives up. Longer than the
+# box's boot plus its Caddy certificate watchdog (see user-data.sh), so it only fires once that has given up.
+CERT_DEADLINE_SECONDS = 30 * 60   # the watchdog takes up to ~20 minutes when each restart waits RESTART_AFTER_SECONDS
+
+
+class CertificateNotObtained(Exception):
+    """The dev box still has no TLS certificate long after it was launched."""
+
+
+def _seconds_since(iso_time):
+    """Seconds since an ISO 8601 time such as Step Functions' $$.Execution.StartTime, or None if unparsable."""
+    try:
+        started = datetime.fromisoformat(iso_time.replace('Z', '+00:00'))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds()
 
 
 def handle_check_ec2(event, context):
     """Check whether the new dev box is serving, and if so report it to the prod API.
 
-    Input:  {"hostname", "token", "repo", "prodApiServer", "instanceId", "roleArn" (optional)}
+    Input:  {"hostname", "token", "repo", "prodApiServer", "instanceId", "roleArn" (optional),
+             "startTime" (optional: the execution's start time)}
     Output: True once the box answered 200 and the prod API was updated, otherwise False
             (the Step Function calls this repeatedly until it returns True).
+    Raises CertificateNotObtained if TLS still fails CERT_DEADLINE_SECONDS after startTime, so the execution
+    fails with that reason instead of polling until its timeout.
     """
     event = event or {}
     hostname = event.get('hostname')
@@ -315,6 +355,7 @@ def handle_check_ec2(event, context):
     prod_api_server = event.get('prodApiServer')
     instance_id = event.get('instanceId')
     role_arn = event.get('roleArn')
+    start_time = event.get('startTime')
     if not isinstance(hostname, str) or not HOSTNAME_RE.fullmatch(hostname):
         raise ValueError('hostname must be a plain host name')
     if role_arn is not None and not (isinstance(role_arn, str) and ROLE_ARN_RE.fullmatch(role_arn)):
@@ -327,10 +368,19 @@ def handle_check_ec2(event, context):
     url = f'https://{hostname}'
     # The box is expected to be unreachable while it boots, installs its certificate, and starts the
     # dev-box server, so connection, TLS and timeout errors just mean "not ready yet". TLS verification
-    # stays on: an invalid certificate is also "not ready".
+    # stays on: an invalid certificate is also "not ready". But a TLS error long after launch means Caddy
+    # never got a certificate (and its watchdog on the box gave up), which polling will not fix.
     try:
         resp = requests.post(f'{url}/dev-box/status', json={'token': token, 'repo': repo},
                              timeout=REQUEST_TIMEOUT)
+    except requests.exceptions.SSLError as e:
+        elapsed = _seconds_since(start_time)
+        if elapsed is not None and elapsed > CERT_DEADLINE_SECONDS:
+            raise CertificateNotObtained(
+                f'{hostname} still has no valid TLS certificate {int(elapsed // 60)} minutes after launch '
+                f'({type(e).__name__}). Check `journalctl -u caddy` and `journalctl -u caddy-cert-watchdog` '
+                f'on instance {instance_id}.') from None
+        return False
     except requests.RequestException:
         return False
     if resp.status_code != 200:

@@ -595,6 +595,7 @@ Resources:
                 prodApiServer.$: $.prodApiServer
                 stack.$: $.stack
                 name.$: $.name
+                executionName.$: $$.Execution.Name
             ResultSelector:
               instanceId.$: $.Payload.instanceId
               securityGroupId.$: $.Payload.securityGroupId
@@ -629,6 +630,7 @@ Resources:
                 prodApiServer.$: $.prodApiServer
                 instanceId.$: $.ec2.instanceId
                 roleArn.$: $.ec2.roleArn
+                startTime.$: $$.Execution.StartTime
             ResultSelector:
               ready.$: $.Payload
             ResultPath: $.check
