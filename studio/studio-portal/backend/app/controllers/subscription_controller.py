@@ -176,6 +176,8 @@ def get_sub_app(req, sub_id):
         raise MyError('Only owner can see app!', 403)
     if not subscription.appId:
         raise MyError('No app!', 404)
+    if subscription.is_expired():
+        raise MyError('Subscription expired!', 403)
     app = AppModel.get(subscription.appId)
     if not app:
         raise MyError('No such app: ' + subscription.appId, 404)

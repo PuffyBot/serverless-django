@@ -155,9 +155,9 @@
                           </div>
                         </div>
 
-                        <hr v-if="sub.appId" />
+                        <hr v-if="sub.status != 'Expired' && sub.appId" />
 
-                        <div v-if="sub.appId && !subAppMap[sub.id]">
+                        <div v-if="sub.status != 'Expired' && sub.appId && !subAppMap[sub.id]">
                           <span class="icon is-medium is-size-4">
                             <i class="fas fa-spinner fa-pulse"></i>
                           </span>
@@ -644,7 +644,7 @@ export default {
           this.intervalMap = intervalMap
           this.subscriptions = subscriptions
           for (var sub of subscriptions) {
-            if (sub.appId) {
+            if (sub.status != 'Expired' && sub.appId) {
               let subId = sub.id
               this.getSubscriptionApp(subId)
             }

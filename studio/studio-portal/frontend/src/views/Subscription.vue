@@ -64,9 +64,9 @@
 
           </div>
 
-          <hr />
+          <hr v-if="subscription.status != 'Expired'" />
 
-          <div class="mb-6">
+          <div class="mb-6" v-if="subscription.status != 'Expired'">
             <h5 class="title is-5">
               <span>App</span>
               <span class="ml-3" v-if="app">{{app.name}}</span>
@@ -354,7 +354,7 @@ export default {
       this.error = ''
       this.$http.get(this.server + '/api/subscription/get-subscription/' + this.subscriptionId).then(resp => {
         this.buildSubscription(resp.body)
-        if (this.subscription.appId) {
+        if (this.subscription != 'Expired' && this.subscription.appId) {
           this.getSubscriptionApp()
         }
         this.waiting = false
